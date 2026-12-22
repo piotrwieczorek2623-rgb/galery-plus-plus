@@ -19,7 +19,11 @@ function build(media, now) {
   trip(160, 8, ['Rome', 'Naples'], 'Italy', 70); trip(520, 5, 'Gdańsk', 'Poland', 45); trip(890, 7, 'Lisbon', 'Portugal', 55);
   for (const y of [1, 2, 3]) { const n = new Date(now); for (let i = 0; i < 7; i++) add(Date.UTC(n.getUTCFullYear() - y, n.getUTCMonth(), n.getUTCDate(), 10 + i)); }
   out.sort((a, b) => b.t - a.t);
-  return process.env.EVERY ? out.filter((_, i) => i % process.env.EVERY === 0) : out;
+  // Wyjazdy bez GPS: po jednym na podkatalog places/<nazwa>, jedne zdjęcia dziennie z tego samego wieczoru.
+  const root = path.join(media, 'places');
+  if (fs.existsSync(root)) fs.readdirSync(root).sort().forEach((name, k) => ls(path.join(root, name)).forEach((file, i) => out.push({ id: uuid(name + i), t: now - (30 + k * 40) * D + i * 6e5, file, dir: name })));
+  out.sort((a, b) => b.t - a.t);
+  return process.env.EVERY ? out.filter((a, i) => a.dir || i % process.env.EVERY === 0) : out;
 }
 
 async function createMock({ media, now = Date.now(), old = false }) {
@@ -39,12 +43,13 @@ async function createMock({ media, now = Date.now(), old = false }) {
     if (p === '/api-keys' && req.method === 'POST') { if (req.headers.authorization !== 'Bearer tok') return json(401, {}); keys.add('nowy'); return json(201, { secret: 'nowy', permissions: JSON.parse(body).permissions }); }
     if (p === '/auth/logout') return json(200, { successful: true });
     if (!keys.has(req.headers['x-api-key'])) return json(401, { message: 'Invalid API key' });
+    if (p === '/search/metadata' && req.method === 'POST') { const { page, size } = JSON.parse(body), l = assets.slice((page - 1) * size, page * size); return json(200, { assets: { items: l.map((a) => ({ id: a.id, originalPath: `/data/${a.dir || 'Camera'}/${path.basename(a.file || a.video)}` })), nextPage: page * size < assets.length ? String(page + 1) : null } }); }
     if (req.method !== 'GET') return json(405, {}); // galeria ma tylko czytać
     if (p === '/timeline/buckets') { const m = new Map(); for (const a of assets) m.set(month(a), (m.get(month(a)) || 0) + 1); return json(200, [...m].map(([timeBucket, count]) => ({ timeBucket, count }))); }
     if (p === '/timeline/bucket') {
       const l = assets.filter((a) => month(a) === u.searchParams.get('timeBucket')), col = (f) => l.map(f);
       return json(200, { id: col((a) => a.id), fileCreatedAt: col((a) => new Date(a.t - 36e5).toISOString()), localOffsetHours: col(() => 1), isImage: col((a) => !a.video), isFavorite: col((a) => a.fav), isTrashed: col(() => false),
-        ratio: col((a) => (a.video ? 16 / 9 : sizes.get(a.file))), duration: col((a) => (a.video ? (old ? '0:00:06.000' : 6000) : null)), city: col((a) => a.city), country: col((a) => a.country), thumbhash: col(() => null), livePhotoVideoId: col(() => null), projectionType: col(() => null), ownerId: col(() => uuid('o')), visibility: col(() => 'timeline') });
+        ratio: col((a) => (a.video ? 16 / 9 : sizes.get(a.file))), duration: col((a) => (a.video ? (old ? '0:00:06.000' : 6000) : null)), city: col((a) => a.city || null), country: col((a) => a.country || null), thumbhash: col(() => null), livePhotoVideoId: col(() => null), projectionType: col(() => null), ownerId: col(() => uuid('o')), visibility: col(() => 'timeline') });
     }
     const m = p.match(/^\/assets\/([^/]+)\/(thumbnail|video\/playback|original)$/), a = m && byId.get(m[1]);
     if (!a) return json(404, {});

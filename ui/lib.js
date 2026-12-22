@@ -23,10 +23,13 @@ export function dateRange(a, b) {
 }
 
 // Immich podaje kraje po angielsku.
+// Skróty krajów i nazwy tak, jak zapisuje je Immich.
+const EN = { US: 'United States of America', CZ: 'Czech Republic', TR: 'Türkiye', RU: 'Russian Federation', CN: "People's Republic of China", VA: 'Holy See (Vatican City State)', MK: 'The Republic of North Macedonia' };
+export const countryEn = (cc) => EN[cc] || new Intl.DisplayNames('en', { type: 'region' }).of(cc);
 let countries;
 export function countryPl(name) {
   if (!countries) {
-    countries = new Map([['United States of America', 'Stany Zjednoczone'], ['Türkiye', 'Turcja'], ['Turkey', 'Turcja'], ['Czech Republic', 'Czechy'], ['Czechia', 'Czechy'], ['Republic of Ireland', 'Irlandia']]);
+    countries = new Map([['United States of America', 'Stany Zjednoczone'], ['Türkiye', 'Turcja'], ['Turkey', 'Turcja'], ['Czech Republic', 'Czechy'], ['Czechia', 'Czechy'], ['Republic of Ireland', 'Irlandia'], ['Russian Federation', 'Rosja'], ["People's Republic of China", 'Chiny'], ['Holy See (Vatican City State)', 'Watykan'], ['The Republic of North Macedonia', 'Macedonia Północna']]);
     const en = new Intl.DisplayNames('en', { type: 'region', fallback: 'none' }), pl = new Intl.DisplayNames('pl', { type: 'region', fallback: 'none' });
     for (let i = 65; i < 91; i++) for (let j = 65; j < 91; j++) {
       const c = String.fromCharCode(i, j), e = en.of(c);
@@ -34,6 +37,27 @@ export function countryPl(name) {
     }
   }
   return countries.get(name) || name;
+}
+
+// Miasta: „Milan|IT|Mediolan”, od największych.
+let cities = [], polish = new Map();
+export function setCities(text) {
+  const pl = new Intl.DisplayNames('pl', { type: 'region' });
+  cities = text.split('\n').map((l) => { const [n, cc, p] = l.split('|'); return { n, cc, p: p || '' }; });
+  polish = new Map(cities.filter((c) => c.p).map((c) => [c.n + '|' + pl.of(c.cc), c.p]));
+}
+export const cityPl = (name, country) => polish.get(name + '|' + countryPl(country || '')) || name;
+export const plain = (s) => String(s || '').toLowerCase().replace(/ł/g, 'l').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+export function findCities(q, n = 7) {
+  const w = plain(q).trim();
+  if (w.length < 2) return [];
+  const exact = [], start = [];
+  for (const c of cities) {
+    const names = [plain(c.p || c.n), plain(c.n)];
+    if (names.includes(w)) exact.push(c); else if (names.some((x) => x.startsWith(w))) start.push(c);
+    if (exact.length + start.length > 200) break;
+  }
+  return [...exact, ...start].slice(0, n);
 }
 
 /* ---------- osoby ---------- */
@@ -140,7 +164,7 @@ export function findTrips(assets) {
     if (all.length < 12) continue;
     const city = mode(t.located, (a) => a.c || ''), cities = new Set(t.located.map((a) => a.c).filter(Boolean));
     const country = countryPl(mode(t.located, (a) => a.k || ''));
-    const title = t.abroad && country ? (cities.size === 1 && city ? `${city}, ${country}` : country) : city || country;
+    const title = t.abroad && country ? (cities.size === 1 && city ? `${cityPl(city, mode(t.located, (a) => a.k || ''))}, ${country}` : country) : cityPl(city, mode(t.located, (a) => a.k || '')) || country;
     out.push(memory('trip', `trip-${t.first}`, title, all));
   }
   return out.sort((a, b) => b.all[0].t - a.all[0].t);
@@ -179,22 +203,23 @@ export function periods(assets, now) {
   const limit = Math.max(25, (counts[Math.floor(counts.length * 0.5)] || 0) * 4, counts[Math.floor(counts.length * 0.97)] || 0);
   for (const [k, l] of [...days].sort((a, b) => b[0] - a[0])) {
     if (l.length < limit) continue;
-    const cities = l.map((a) => a.c).filter(Boolean);
+    const cities = l.filter((a) => a.c).map((a) => cityPl(a.c, a.k));
     const c = cities.sort((a, b) => cities.filter((x) => x === b).length - cities.filter((x) => x === a).length)[0];
     out.days.push(memory('day', `day-${k}`, cap(fmt(l[0].t, { weekday: 'long', day: 'numeric', month: 'long' })), l, { sub: [fmt(l[0].t, { year: 'numeric' }), c].filter(Boolean).join(' · ') }));
   }
   return out;
 }
 
+export const nameOf = (p) => p.name || (p.group === 'Ja' ? 'Ja' : '');
 export function personMemory(p, assets) {
   const photos = assets.filter((a) => a);
   if (photos.length < 6) return null;
-  return memory('person', `person-${p.id}`, p.name || 'Razem', photos, { sub: 'Najlepsze chwile', person: p.id });
+  return memory('person', `person-${p.id}`, nameOf(p) || 'Razem', photos, { sub: 'Najlepsze chwile', person: p.id });
 }
 
 export function pairMemory(a, b, assets) {
   if (assets.length < 12) return null;
-  return memory('pair', `pair-${a.id}-${b.id}`, a.name && b.name ? `${a.name} i ${b.name}` : 'We dwoje', assets, { sub: 'Razem na zdjęciach' });
+  return memory('pair', `pair-${a.id}-${b.id}`, nameOf(a) && nameOf(b) ? (a.group === 'Ja' || b.group === 'Ja' ? `Ja i ${nameOf(a.group === 'Ja' ? b : a)}` : `${a.name} i ${b.name}`) : 'We dwoje', assets, { sub: 'Razem na zdjęciach' });
 }
 
 export function buildMemories(assets, now) {

@@ -1,5 +1,5 @@
 import { h, api, thumb, preview, face, fail } from './dom.js';
-import { fmt, cap, countryPl } from './lib.js';
+import { fmt, cap, countryPl, cityPl, nameOf } from './lib.js';
 
 const media = (a) => `/m/video/${a.id}`;
 function idle(root) {
@@ -9,7 +9,7 @@ function idle(root) {
   return () => clearTimeout(t);
 }
 
-export function openViewer(items, start, { person, download, close }) {
+export function openViewer(items, start, { person, download, place, close }) {
   let i = start, zoom = 1, seq = 0;
   const back = document.activeElement;
   const stage = h('div', { class: 'stage' }), info = h('div', { class: 'grow' }), chips = h('div', { class: 'faces' });
@@ -17,6 +17,7 @@ export function openViewer(items, start, { person, download, close }) {
   const next = h('button', { class: 'side-btn', style: { right: '12px' }, 'aria-label': 'Następne', onclick: () => go(1) }, '›');
   const root = h('div', { class: 'full', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Podgląd', tabIndex: -1 },
     stage, h('div', { class: 'chrome', style: { top: 0 } }, info,
+      h('button', { class: 'btn', onclick: () => place(items[i], show) }, 'Ustaw miejsce'),
       h('button', { class: 'btn', onclick: () => download([items[i].id]) }, 'Pobierz oryginał'),
       h('button', { class: 'btn', onclick: end }, 'Zamknij')), prev, next, chips);
   const stopIdle = idle(root);
@@ -36,10 +37,10 @@ export function openViewer(items, start, { person, download, close }) {
       for (const n of [i + 1, i - 1]) if (items[n] && !items[n].v) new Image().src = preview(items[n].id);
     }
     info.replaceChildren(h('b', {}, cap(fmt(a.t, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))),
-      [fmt(a.t, { hour: '2-digit', minute: '2-digit' }), a.c, a.k && countryPl(a.k)].filter(Boolean).join(' · '));
+      [fmt(a.t, { hour: '2-digit', minute: '2-digit' }), a.c && cityPl(a.c, a.k), a.k && countryPl(a.k)].filter(Boolean).join(' · '));
     prev.hidden = i === 0; next.hidden = i === items.length - 1;
     chips.replaceChildren();
-    api('faces', 'inAsset', a.id).then((l) => { if (me === seq) chips.replaceChildren(...l.map((f) => person.chip(f)).filter(Boolean).map((p) => h('button', { onclick: () => { end(); person.open(p.id); } }, h('img', { src: face(p.face), alt: '' }), p.name || 'Bez imienia'))); }, () => {});
+    api('faces', 'inAsset', a.id).then((l) => { if (me === seq) chips.replaceChildren(...l.map((f) => person.chip(f)).filter(Boolean).map((p) => h('button', { onclick: () => { end(); person.open(p.id); } }, h('img', { src: face(p.face), alt: '' }), nameOf(p) || 'Bez imienia'))); }, () => {});
   }
   const go = (d) => { if (items[i + d]) { i += d; show(); } };
   function setZoom(z, x = innerWidth / 2, y = innerHeight / 2) {

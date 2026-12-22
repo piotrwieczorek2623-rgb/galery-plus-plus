@@ -16,7 +16,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'galeria', privileges: { standar
 
 const UI = path.join(__dirname, '..', 'ui');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.png': 'image/png' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png' };
 const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 
 let win, store, config, client, thumbs, movieAbort;
@@ -136,9 +136,10 @@ const faces = {
     const p = this.proc = utilityProcess.fork(path.join(__dirname, 'worker.js'), [], { serviceName: 'Galeria++ twarze' });
     p.on('message', (m) => {
       if (m.event === 'progress') { this.progress = m.data; win?.webContents.send('facesProgress', m.data); return; }
+      if (m.event === 'places') { win?.webContents.send('placesProgress', m.data); return; }
       if (m.event === 'people') { win?.webContents.send('peopleChanged'); return; }
       const w = this.waiting.get(m.id); this.waiting.delete(m.id);
-      if (m.error) w?.bad(new Error(m.error)); else w?.ok(m.result);
+      if (m.error) w?.bad(Object.assign(new Error(m.error), m.code && { code: m.code })); else w?.ok(m.result);
     });
     p.on('exit', (code) => {
       if (this.proc !== p) return;
@@ -172,6 +173,7 @@ const produced = new Set();
 
 async function forget() { // wszystko, co pochodzi z poprzedniego serwera
   await store.remove('library');
+  await store.remove('places');
   await faces.call('reset');
   await fsp.rm(thumbs.dir, { recursive: true, force: true });
 }
@@ -204,6 +206,20 @@ const handlers = {
     if (!['assets', 'inAsset', 'similar', 'pairs', 'set', 'merge', 'notSame', 'detach'].includes(cmd)) throw new Error('Nieznane polecenie.');
     return faces.call(cmd, ...args);
   },
+  // Miejsca nadane w galerii. Zostają na tym komputerze; Immich ich nie widzi.
+  places: () => store.read('places', {}),
+  async setPlaces(list) { // [[id, {c, k}]] albo [id, null], gdy ma wrócić miejsce z Immicha
+    const all = store.read('places', {});
+    for (const [id, p] of list) {
+      checkId(id);
+      if (p?.c) all[id] = { c: String(p.c).slice(0, 80), k: String(p.k || '').slice(0, 80) }; else delete all[id];
+    }
+    await store.write('places', all);
+  },
+  scanPlaces: (items, hints) => faces.call('scanPlaces', items, hints),
+  placeCities: () => faces.call('placeCities'),
+  stopScan: () => faces.call('stopScan'),
+  rejectPlace: (ids, city) => faces.call('rejectPlace', ids.map(checkId), String(city)),
   async pauseFaces(v) { config.paused = !!v; await saveConfig(); await faces.call('pause', !!v); return publicState(); },
   async setOption(k, v) { if (['minPhotos', 'size'].includes(k)) { config[k] = Number(v); await saveConfig(); } return publicState(); },
   async pickMusic() {

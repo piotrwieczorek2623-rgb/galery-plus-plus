@@ -4,10 +4,10 @@ Desktopowa galeria dla Linux Mint. Łączy się z Immichem i pokazuje wszystkie 
 
 ## Instalacja
 
-Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.1.0_amd64.deb` albo w folderze, w którym leży:
+Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.2.0_amd64.deb` albo w folderze, w którym leży:
 
 ```
-sudo apt install ./galeria-plus-plus_0.1.0_amd64.deb
+sudo apt install ./galeria-plus-plus_0.2.0_amd64.deb
 ```
 
 Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (samo IP wystarczy, port 2283 dopisze się sam), e-mail i hasło. Dysku SMB nie trzeba podpinać, ale VPN musi działać.
@@ -17,15 +17,16 @@ Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (s
 - W Immichu tylko czyta. Jedyny zapis to klucz API z prawem do odczytu, tworzony przy logowaniu. Hasło nie jest zapisywane.
 - Twarze rozpoznaje na tym komputerze, na podglądach, które Immich już ma. Raspberry Pi tylko wysyła pliki. Uczenie maszynowe w Immichu może być wyłączone.
 - Album dostaje osoba, która jest na co najmniej 20 zdjęciach z trzech różnych miesięcy. Próg zmienisz na dole strony „Osoby”.
+- „Ustaw miejsce” i „Skanuj miejsca” zapisują miejsca tylko w galerii na tym komputerze (w Immichu nic się nie zmienia). Skan patrzy na zdjęcia z tych samych dni, nazwy folderów i obraz, a zapisuje dopiero to, co zatwierdzisz. Po obrazie zna około 240 miast, głównie po znanych zabytkach.
 - Kolaże zapisuje w `Obrazy/Galeria++` (lub `Pictures`), filmy w `Wideo/Galeria++` (lub `Videos`).
 - Miniatury, imiona i rozpoznane twarze leżą w `~/.config/Galeria++`.
 
 ## Praca nad kodem
 
-Najpierw skopiuj większy model z zainstalowanej apki, a potem doinstaluj resztę:
+Najpierw skopiuj większe modele z zainstalowanej apki, a potem doinstaluj resztę:
 
 ```
-cp "/opt/Galeria++/resources/app.asar.unpacked/models/w600k_r50.onnx" models/
+cp /opt/Galeria++/resources/app.asar.unpacked/models/*.onnx models/
 npm install --cpu=wasm32
 npm start      # uruchom
 npm test       # testy
@@ -37,6 +38,7 @@ npm run deb    # zbuduj instalator w dist/
 | `src/main.js` | okno, ustawienia, miniatury, polecenia z interfejsu |
 | `src/immich.js` | klient API Immicha |
 | `src/worker.js`, `src/faces.js` | osobny proces: wykrywanie twarzy i grupowanie w osoby |
+| `src/places.js` | skan miejsc: model obrazu i łączenie wskazówek |
 | `src/movie.js` | składanie filmów przez ffmpeg |
 | `ui/lib.js` | dobór zdjęć, wspomnienia, układy kolaży |
 | `ui/` | interfejs |
@@ -46,4 +48,4 @@ npm run deb    # zbuduj instalator w dist/
 
 ## Modele
 
-`models/det_10g.onnx` i `models/w600k_r50.onnx` pochodzą z paczki `buffalo_l` projektu InsightFace (https://github.com/deepinsight/insightface/releases/tag/v0.7). Jej autorzy pozwalają używać modeli tylko niekomercyjnie, więc apki z nimi nie wolno sprzedawać. ffmpeg z `ffmpeg-static` jest na licencji GPL.
+`models/det_10g.onnx` i `models/w600k_r50.onnx` pochodzą z paczki `buffalo_l` projektu InsightFace (https://github.com/deepinsight/insightface/releases/tag/v0.7). Jej autorzy pozwalają używać modeli tylko niekomercyjnie, więc apki z nimi nie wolno sprzedawać. `models/clip-vit-b16-int8.onnx` to CLIP ViT-B/16 od OpenAI (MIT), zmniejszony do 8 bitów, a `places.json` i `places.bin` to lista miast i zabytków policzona tym modelem. Nazwy miast pochodzą z GeoNames (CC BY 4.0). ffmpeg z `ffmpeg-static` jest na licencji GPL.

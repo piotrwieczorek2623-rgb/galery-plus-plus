@@ -5,8 +5,10 @@ const fsp = require('fs/promises');
 const path = require('path');
 const { Engine, FaceDb, facePath } = require('./faces');
 const { Immich, pool } = require('./immich');
+const { PlaceModel, PlaceDb, suggest } = require('./places');
 
 let dir, models, db, engine, client, list = [], paused = false, running = null, again = false;
+let placeDb, placeModel, scan = null;
 const port = process.parentPort;
 const send = (m) => port.postMessage(m);
 try { os.setPriority(10); } catch { /* bez znaczenia */ }
@@ -23,7 +25,7 @@ async function work() {
   if (!todo.length) { progress('done', total, total, true); return; }
   if (paused) { progress('paused', done, total, true); return; }
   progress('working', done, total, true);
-  engine ??= await Engine.load(models, Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2))));
+  engine ??= await Engine.load(models, threads());
   let gpu = Promise.resolve(); // sieć równolegle, obliczenia po kolei
   const STOP = Symbol('stop'), c = client;
   try {
@@ -64,22 +66,70 @@ function kick() {
   running = work().catch((e) => { console.error(e); progress('error', 0, list.length, true); }).finally(() => { running = null; if (again) { again = false; kick(); } });
 }
 
+const threads = () => Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
+
+// items: wszystkie zdjęcia [{id, t, c?, k?}]; `c` ma to, czego miejsce już znamy.
+async function scanPlaces(items, hints = []) {
+  if (!client) throw Object.assign(new Error('Najpierw połącz się z Immichem.'), { code: 'auth' });
+  if (scan) throw new Error('Skanowanie już trwa.');
+  const me = scan = { stop: false }, c = client;
+  const tell = (stage, done, total) => send({ event: 'places', data: { stage, done, total } });
+  const check = () => { if (me.stop || c !== client) throw Object.assign(new Error('Przerwano.'), { code: 'cancelled' }); };
+  try {
+    tell('paths', 0, items.length);
+    let paths = new Map();
+    try { paths = await c.paths((n) => { tell('paths', n, items.length); return !me.stop; }); }
+    catch (e) { if (e.code === 'offline' || e.code === 'auth') throw e; console.error('Miejsca: bez nazw folderów,', e.message); }
+    check();
+    const todo = items.filter((a) => !a.c), known = new Map();
+    for (const a of items) if (a.c) { if (!known.has(a.c)) known.set(a.c, []); known.get(a.c).push(a); }
+    const sample = [...known.values()].flatMap((l) => l.filter((_, i) => i % Math.ceil(l.length / 30) === 0)).slice(0, 900);
+    const need = [...todo, ...sample].filter((a) => !placeDb.get(a.id)), total = need.length;
+    let done = 0, last = 0;
+    placeModel ??= await PlaceModel.load(models, threads());
+    tell('images', 0, total);
+    await pool(need, 3, async ({ id }) => {
+      check();
+      let buf = await fsp.readFile(path.join(dir, 'miniatury', 'thumb', id.slice(0, 2), id)).catch(() => null);
+      try { buf ??= Buffer.from(await (await c.request(`/assets/${id}/thumbnail?size=thumbnail`)).arrayBuffer()); }
+      catch (e) { if (e.code !== 'server') throw e; }
+      if (buf) try { placeDb.put(id, await placeModel.embed(buf)); } catch (e) { console.error('Miejsca: pominięto', id, e.message); }
+      done++;
+      if (Date.now() - last > 300) { last = Date.now(); tell('images', done, total); }
+    });
+    check();
+    tell('match', total, total);
+    const memo = new Map(), hinted = new Set(placeModel.cities.flatMap(([n, , cc], i) => (hints.includes(n + '|' + cc) ? [i] : [])));
+    const guess = (id) => { if (!memo.has(id)) { const v = placeDb.get(id); memo.set(id, v ? placeModel.guess(v, hinted) : null); } return memo.get(id); };
+    const groups = suggest({ items, paths, cities: placeModel.cities, guess, emb: (id) => placeDb.get(id), rejected: placeDb.rejected(), twins: sample.map((a) => [a, placeDb.get(a.id)]).filter((x) => x[1]) });
+    return { groups, todo: todo.length };
+  } finally { scan = null; }
+}
+
 const commands = {
-  init(o) { dir = o.dir; models = o.models; db = new FaceDb(path.join(dir, 'twarze.db')); },
+  init(o) { dir = o.dir; models = o.models; db = new FaceDb(path.join(dir, 'twarze.db')); placeDb = new PlaceDb(path.join(dir, 'miejsca.db')); },
   client(o) { client = o ? new Immich(o.base, o.key) : null; },
   async library(items) { // [id, czas], od najnowszych
     list = items;
     if (items.length) for (const f of db.prune(new Set(items.map((a) => a[0])))) await fsp.rm(facePath(dir, f), { force: true });
+    if (items.length && !scan) placeDb.prune(new Set(items.map((a) => a[0])));
     if (client) kick();
   },
   pause(v) { paused = !!v; if (!paused && client) kick(); else if (!running) progress('paused', list.length - db.todo(list).length, list.length, true); },
   async reset() {
     client = null; list = [];
+    if (scan) scan.stop = true;
     await running;
-    db.close();
-    for (const f of ['twarze.db', 'twarze.db-wal', 'twarze.db-shm', 'twarze']) await fsp.rm(path.join(dir, f), { recursive: true, force: true });
+    while (scan) await new Promise((r) => setTimeout(r, 50));
+    db.close(); placeDb.close();
+    for (const f of ['twarze.db', 'twarze.db-wal', 'twarze.db-shm', 'twarze', 'miejsca.db', 'miejsca.db-wal', 'miejsca.db-shm']) await fsp.rm(path.join(dir, f), { recursive: true, force: true });
     db = new FaceDb(path.join(dir, 'twarze.db'));
+    placeDb = new PlaceDb(path.join(dir, 'miejsca.db'));
   },
+  scanPlaces,
+  placeCities: () => PlaceModel.cities(models),
+  stopScan() { if (scan) scan.stop = true; },
+  rejectPlace: (ids, city) => placeDb.reject(ids, city),
   people: () => db.people(),
   assets: (id) => db.assets(id),
   inAsset: (a) => db.inAsset(a),
@@ -91,5 +141,5 @@ const commands = {
   detach: (id, assets) => db.detach(id, assets),
 };
 port.on('message', async ({ data: { id, cmd, args } }) => {
-  try { send({ id, result: await commands[cmd](...args) }); } catch (e) { console.error(cmd, e); send({ id, error: e.message }); }
+  try { send({ id, result: await commands[cmd](...args) }); } catch (e) { if (!e.code) console.error(cmd, e); send({ id, error: e.message, code: e.code }); }
 });

@@ -6,10 +6,10 @@ const call = (ch) => async (...a) => {
   return r;
 };
 const api = {};
-for (const ch of ['state', 'connect', 'disconnect', 'cached', 'sync', 'people', 'faces', 'pauseFaces', 'setOption',
+for (const ch of ['state', 'connect', 'disconnect', 'cached', 'sync', 'people', 'faces', 'pauseFaces', 'places', 'setPlaces', 'scanPlaces', 'placeCities', 'stopScan', 'rejectPlace', 'setOption',
   'pickMusic', 'clearMusic', 'saveCollage', 'makeMovie', 'cancelMovie', 'saveOriginals', 'showFile', 'openFile', 'cacheInfo', 'clearCache']) api[ch] = call(ch);
 api.on = (ch, fn) => {
-  if (!['libraryPart', 'facesProgress', 'peopleChanged', 'movieProgress', 'downloadProgress'].includes(ch)) return;
+  if (!['libraryPart', 'facesProgress', 'peopleChanged', 'placesProgress', 'movieProgress', 'downloadProgress'].includes(ch)) return;
   ipcRenderer.on(ch, (_e, d) => fn(d));
 };
 // Błędy przechodzą przez mostek bez pola `code`, więc zwracamy wynik opakowany.

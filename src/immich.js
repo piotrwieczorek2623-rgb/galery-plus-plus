@@ -85,6 +85,16 @@ class Immich {
   async bucket(timeBucket) {
     return unpackBucket(await this.json(`/timeline/bucket?visibility=timeline&withStacked=true&timeBucket=${encodeURIComponent(timeBucket)}`, { timeout: 60000 }));
   }
+  // Ścieżki plików na serwerze: nazwa folderu bywa jedyną wskazówką, gdzie zrobiono zdjęcie.
+  async paths(onPage) {
+    const out = new Map();
+    for (let page = 1; page <= 500; page++) {
+      const r = (await this.json('/search/metadata', { method: 'POST', body: { page, size: 1000 }, timeout: 60000 })).assets;
+      for (const a of r.items) out.set(a.id, a.originalPath || a.originalFileName || '');
+      if (!onPage(out.size) || !r.nextPage || !r.items.length) break;
+    }
+    return out;
+  }
 }
 
 // Czas trwania: do Immicha 2.x "0:00:05.123", od 3.0 milisekundy.
