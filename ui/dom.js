@@ -18,6 +18,7 @@ export async function api(name, ...args) {
 }
 export const thumb = (id) => `/m/thumb/${id}`;
 export const preview = (id) => `/m/preview/${id}`;
+export const motion = (id) => `/m/motion/${id}`;
 export const face = (id) => `/m/face/${id}`;
 
 export function toast(text, { actions = [], time = 6000 } = {}) {

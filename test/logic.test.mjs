@@ -18,6 +18,12 @@ test('czas trwania w obu formatach i bucket', () => {
   const [a] = unpackBucket({ id: ['x'], fileCreatedAt: ['2025-01-01T23:30:00.000Z'], localOffsetHours: [1], isImage: [false], isFavorite: [true], ratio: [0.5], duration: ['0:00:03.000'] });
   assert.equal(new Date(a.t).toISOString(), '2025-01-02T00:30:00.000Z'); assert.equal(a.v, 1); assert.equal(a.d, 3); assert.equal(a.f, 1);
 });
+test('Live Photo dostaje id swojego filmu, zwykłe zdjęcie nie', () => {
+  const l = unpackBucket({ id: ['x', 'y'], fileCreatedAt: ['2025-01-01T10:00:00.000Z', '2025-01-01T10:00:00.000Z'], isImage: [true, true], isFavorite: [false, false], livePhotoVideoId: ['m', null] });
+  assert.equal(l[0].m, 'm'); assert.ok(!l[0].v); assert.ok(!('m' in l[1]));
+  const [old] = unpackBucket({ id: ['x'], fileCreatedAt: ['2025-01-01T10:00:00.000Z'], isImage: [true], isFavorite: [false] });
+  assert.ok(!('m' in old));
+});
 test('pool zgłasza błąd', async () => { await assert.rejects(pool([1, 2, 3], 2, async (x) => { if (x === 2) throw new Error('x'); })); });
 test('odmiana', () => { assert.equal(L.photosN(1), '1 zdjęcie'); assert.equal(L.photosN(22), '22 zdjęcia'); assert.equal(L.photosN(12), '12 zdjęć'); assert.equal(L.photosN(5), '5 zdjęć'); });
 

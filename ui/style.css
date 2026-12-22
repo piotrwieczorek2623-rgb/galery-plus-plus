@@ -66,6 +66,9 @@ label.f > * { color: var(--text); font-size: 15px; }
 .cell img.in { opacity: 1; }
 .cell .dur, .cell .fav { position: absolute; bottom: 5px; color: #fff; font-size: 12px; text-shadow: 0 0 4px #000, 0 1px 2px #000; font-variant-numeric: tabular-nums; }
 .cell .dur { right: 7px; } .cell .fav { left: 7px; }
+.live { flex: none; position: relative; width: 15px; height: 15px; border-radius: 50%; border: 1.5px dotted currentColor; }
+.live::before { content: ""; position: absolute; inset: 1.5px; border-radius: 50%; border: 1.5px solid currentColor; }
+.cell .live { position: absolute; top: 7px; left: 7px; color: #fff; filter: drop-shadow(0 0 2px rgba(0,0,0,.8)); }
 .cell .tick { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); opacity: 0; color: transparent; font-size: 13px; line-height: 18px; text-align: center; }
 .cell:hover .tick, .selecting .cell .tick { opacity: 1; }
 .cell.sel { outline: 3px solid var(--accent); outline-offset: -3px; }
@@ -126,6 +129,10 @@ details > summary { cursor: pointer; font-size: 18px; font-weight: 650; padding:
 .full .btn.main { background: var(--accent); color: var(--on-accent); }
 .side-btn { position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 72px; font-size: 32px; line-height: 68px; text-align: center; border-radius: 10px; background: rgba(0,0,0,.4); z-index: 2; transition: opacity .25s; }
 .side-btn:hover { background: rgba(0,0,0,.7); }
+.live-btn { position: absolute; top: 76px; left: 18px; z-index: 2; display: flex; align-items: center; gap: 8px; transition: opacity .25s; }
+.full.idle .live-btn { opacity: 0; }
+.stage .motion { opacity: 0; transition: opacity .2s; pointer-events: none; }
+.stage .motion.on { opacity: 1; }
 .faces { position: absolute; bottom: 74px; left: 18px; display: flex; gap: 10px; z-index: 2; }
 .no-video .faces { bottom: 18px; }
 .faces button { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 30px; background: rgba(20,20,22,.7); }

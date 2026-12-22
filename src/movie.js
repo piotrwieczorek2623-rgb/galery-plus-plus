@@ -11,6 +11,7 @@ const { pipeline } = require('stream/promises');
 const SIZES = { '16:9': [1920, 1080], '9:16': [1080, 1920], '1:1': [1080, 1080] };
 const FPS = 30;
 const FADE = 0.8;
+const LIVE = 3; // tyle trwa ruch z Live Photo
 
 // ffmpeg czyta filmy przez lokalny pośrednik, więc klucz nie trafia do listy procesów,
 // a z długiego nagrania pobierany jest tylko potrzebny fragment.
@@ -66,14 +67,16 @@ async function makeMovie({ client, ffmpeg, items, format, title, music, out, sig
     for (let i = 0; i < items.length; i++) {
       signal?.throwIfAborted();
       const it = items[i], seg = path.join(tmp, `s${i}.mp4`);
-      const len = it.v ? Math.min(5, Math.max(FADE * 2 + 0.4, it.d || 4)) : 3.6;
+      let len = it.v ? Math.min(5, Math.max(FADE * 2 + 0.4, it.d || 4)) : 3.6;
+      // tpad: krótszy klip niż zapowiadany nie skraca segmentu
+      const clip = (id, start, sec) => run(ffmpeg, ['-ss', start.toFixed(2), '-i', proxy.url(id), '-t', String(sec), '-an', '-filter_complex',
+        `[0:v:0]${frameFilter(it.r, W, H)},fps=${FPS},tpad=stop_mode=clone:stop_duration=${sec}[v]`, '-map', '[v]', '-crf', '17', ...enc, seg], signal);
       try {
-        if (it.v) {
-          const start = Math.max(0, Math.min((it.d || 0) * 0.25, (it.d || 0) - len));
-          // tpad: krótszy klip niż zapowiadany nie skraca segmentu
-          await run(ffmpeg, ['-ss', start.toFixed(2), '-i', proxy.url(it.id), '-t', String(len), '-an', '-filter_complex',
-            `[0:v]${frameFilter(it.r, W, H)},fps=${FPS},tpad=stop_mode=clone:stop_duration=${len}[v]`, '-map', '[v]', '-crf', '17', ...enc, seg], signal);
-        } else {
+        // Gdy ruchu z Live Photo nie da się odczytać, zostaje samo zdjęcie.
+        const moving = !it.v && it.m && await clip(it.m, 0, LIVE).then(() => true, (e) => { signal?.throwIfAborted(); console.error('Bez ruchu', it.id, e.message); return false; });
+        if (moving) len = LIVE;
+        else if (it.v) await clip(it.id, Math.max(0, Math.min((it.d || 0) * 0.25, (it.d || 0) - len)), len);
+        else {
           const r = await client.request(`/assets/${it.id}/thumbnail?size=preview`, { signal });
           const src = path.join(tmp, `p${i}`), still = path.join(tmp, `c${i}.png`);
           await fsp.writeFile(src, Buffer.from(await r.arrayBuffer()));

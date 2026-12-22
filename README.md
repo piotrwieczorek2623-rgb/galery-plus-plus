@@ -4,10 +4,10 @@ Desktopowa galeria dla Linux Mint. Łączy się z Immichem i pokazuje wszystkie 
 
 ## Instalacja
 
-Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.2.0_amd64.deb` albo w folderze, w którym leży:
+Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.3.0_amd64.deb` albo w folderze, w którym leży:
 
 ```
-sudo apt install ./galeria-plus-plus_0.2.0_amd64.deb
+sudo apt install ./galeria-plus-plus_0.3.0_amd64.deb
 ```
 
 Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (samo IP wystarczy, port 2283 dopisze się sam), e-mail i hasło. Dysku SMB nie trzeba podpinać, ale VPN musi działać.
@@ -18,6 +18,7 @@ Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (s
 - Twarze rozpoznaje na tym komputerze, na podglądach, które Immich już ma. Raspberry Pi tylko wysyła pliki. Uczenie maszynowe w Immichu może być wyłączone.
 - Album dostaje osoba, która jest na co najmniej 20 zdjęciach z trzech różnych miesięcy. Próg zmienisz na dole strony „Osoby”.
 - „Ustaw miejsce” i „Skanuj miejsca” zapisują miejsca tylko w galerii na tym komputerze (w Immichu nic się nie zmienia). Skan patrzy na zdjęcia z tych samych dni, nazwy folderów i obraz, a zapisuje dopiero to, co zatwierdzisz. Po obrazie zna około 240 miast, głównie po znanych zabytkach.
+- Live Photos mają znacznik na miniaturce i własną zakładkę. Ruch z dźwiękiem włącza się po najechaniu na „Live” w podglądzie albo po przytrzymaniu zdjęcia, a filmy i wspomnienia używają go zamiast nieruchomego kadru. Immich musi mieć oba pliki: zdjęcie i film MOV.
 - Kolaże zapisuje w `Obrazy/Galeria++` (lub `Pictures`), filmy w `Wideo/Galeria++` (lub `Videos`).
 - Miniatury, imiona i rozpoznane twarze leżą w `~/.config/Galeria++`.
 
@@ -39,6 +40,7 @@ npm run deb    # zbuduj instalator w dist/
 | `src/immich.js` | klient API Immicha |
 | `src/worker.js`, `src/faces.js` | osobny proces: wykrywanie twarzy i grupowanie w osoby |
 | `src/places.js` | skan miejsc: model obrazu i łączenie wskazówek |
+| `src/motion.js` | ruch z Live Photos: zamiana HEVC na format, który okno odtworzy |
 | `src/movie.js` | składanie filmów przez ffmpeg |
 | `ui/lib.js` | dobór zdjęć, wspomnienia, układy kolaży |
 | `ui/` | interfejs |

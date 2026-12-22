@@ -42,7 +42,7 @@ function login(msg = '') {
 }
 
 /* ---------- szkielet ---------- */
-const NAV = [['library', 'Biblioteka'], ['memories', 'Wspomnienia'], ['people', 'Osoby'], ['places', 'Miejsca'], ['favorites', 'Ulubione'], ['videos', 'Filmy']];
+const NAV = [['library', 'Biblioteka'], ['memories', 'Wspomnienia'], ['people', 'Osoby'], ['places', 'Miejsca'], ['favorites', 'Ulubione'], ['videos', 'Filmy'], ['live', 'Live Photos']];
 function shell() {
   ui = { back: h('button', { class: 'btn back', hidden: true, onclick: () => goBack() }), nav: h('nav'), foot: h('div', { class: 'foot' }), title: h('h1'), sub: h('span', { class: 'dim' }), tools: h('div', { class: 'row' }), banner: h('div', { class: 'banner', hidden: true }), view: h('div', { class: 'view' }) };
   ui.search = h('input', { class: 'field', type: 'search', placeholder: 'Osoba, miejsce, data…', 'aria-label': 'Szukaj', oninput: () => { clearTimeout(ui.st); ui.st = setTimeout(() => { const q = ui.search.value.trim(); if (q) open('search', q); else if (S.view[0] === 'search') open('library'); }, 250); } });
@@ -53,7 +53,7 @@ const PARENT = { person: ['people', 'Osoby'], place: ['places', 'Miejsca'], scan
 const goBack = () => { const p = PARENT[S.view[0]]; if (p) open(p[0]); };
 function chrome() {
   if (!ui) return;
-  const n = { library: S.assets.length, people: S.main.length, favorites: S.assets.filter((a) => a.f).length, videos: S.assets.filter((a) => a.v).length };
+  const n = { library: S.assets.length, people: S.main.length, favorites: S.assets.filter((a) => a.f).length, videos: S.assets.filter((a) => a.v).length, live: S.assets.filter((a) => a.m).length };
   const up = PARENT[S.view[0]], cur = up?.[0] || S.view[0];
   ui.back.hidden = !up; ui.back.textContent = up ? '‹ ' + up[1] : '';
   ui.nav.replaceChildren(...NAV.map(([k, l]) => h('button', { class: 'nav', 'aria-current': k === cur ? 'page' : null, onclick: () => { ui.search.value = ''; open(k); } }, l, n[k] ? h('span', { class: 'count' }, n[k].toLocaleString('pl-PL')) : null)));
@@ -105,7 +105,7 @@ const setPlace = (items, done) => placeDialog(items, S.assets, async (list) => {
 async function download(ids) {
   const t = toast('Wybierz folder…', { time: 0 });
   dl = (p) => t.set(`Pobieram ${p.done} z ${p.total}`, { progress: p.done / p.total });
-  try { const r = await api('saveOriginals', ids); if (r) t.set(`Zapisane w ${r.dir}: ${r.n}.`, { time: 8000 }); else t.close(); } catch (e) { t.close(); fail(e); }
+  try { const r = await api('saveOriginals', ids).finally(() => { dl = () => {}; }); /* spóźniony postęp nie może nadpisać wyniku */ if (r) t.set(`Zapisane w ${r.dir}: ${r.n}.`, { time: 8000 }); else t.close(); } catch (e) { t.close(); fail(e); }
 }
 let dl = () => {};
 
@@ -116,6 +116,7 @@ function render() {
   if (k === 'library') return showGrid(A, 'Biblioteka', { sub: count(A), empty: S.offline ? 'Tu pojawią się zdjęcia, gdy uda się połączyć z Immichem.' : S.syncing ? 'Wczytuję zdjęcia…' : 'Immich nie ma jeszcze żadnych zdjęć na osi czasu.' });
   if (k === 'favorites') { const l = A.filter((a) => a.f); return showGrid(l, 'Ulubione', { sub: count(l), empty: 'Zdjęcia oznaczone serduszkiem w Immichu pokażą się tutaj.' }); }
   if (k === 'videos') { const l = A.filter((a) => a.v); return showGrid(l, 'Filmy', { sub: count(l), empty: 'W bibliotece nie ma filmów.' }); }
+  if (k === 'live') { const l = A.filter((a) => a.m); return showGrid(l, 'Live Photos', { sub: count(l), empty: S.syncing ? 'Wczytuję zdjęcia…' : 'Nie ma tu jeszcze Live Photos. Immich rozpoznaje je, gdy ma oba pliki: zdjęcie i jego krótki film MOV.' }); }
   if (k === 'items') return showGrid([...arg.all].reverse(), arg.title, { sub: `${arg.sub} · ${count(arg.all)}`, memory: arg });
   if (k === 'places') return places();
   if (k === 'scan') return scan();
@@ -139,7 +140,7 @@ async function search(q, seq) {
     const months = w.length >= 3 ? MONTHS.map((m, i) => (m.some((x) => x.startsWith(w)) ? i : -1)).filter((i) => i >= 0) : [];
     const places = new Map();
     const inPlace = (a) => { if (!a.c && !a.k) return false; const s = a.c + '|' + a.k; let r = places.get(s); if (r == null) places.set(s, r = [a.c, a.k, L.cityPl(a.c, a.k), L.countryPl(a.k || '')].some((x) => plain(x).split(/[\s-]+/).some((y) => y.startsWith(w)))); return r; };
-    tests.push((a) => { const d = new Date(a.t); return ids.has(a.id) || String(d.getUTCFullYear()) === w || months.includes(d.getUTCMonth()) || (w.length > 1 && inPlace(a)) || (a.v && 'filmy'.startsWith(w) && w.length > 3) || (a.f && 'ulubione'.startsWith(w) && w.length > 3); });
+    tests.push((a) => { const d = new Date(a.t); return ids.has(a.id) || String(d.getUTCFullYear()) === w || months.includes(d.getUTCMonth()) || (w.length > 1 && inPlace(a)) || (a.v && 'filmy'.startsWith(w) && w.length > 3) || (a.m && w === 'live') || (a.f && 'ulubione'.startsWith(w) && w.length > 3); });
   }
   if (seq !== viewSeq) return;
   const l = S.assets.filter((a) => tests.every((t) => t(a)));
@@ -260,7 +261,7 @@ async function settings() {
 }
 
 /* ---------- synchronizacja ---------- */
-const sameList = (a, b) => a.length === b.length && a.every((x, i) => { const y = b[i]; return x.id === y.id && x.t === y.t && x.f === y.f && x.c === y.c; });
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => { const y = b[i]; return x.id === y.id && x.t === y.t && x.f === y.f && x.c === y.c && x.m === y.m; });
 let part = [], retry;
 async function sync() {
   clearTimeout(retry);

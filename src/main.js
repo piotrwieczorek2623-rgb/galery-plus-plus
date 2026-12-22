@@ -7,6 +7,7 @@ const path = require('path');
 const { Immich, ImmichError, findServer, loginForKey, pool } = require('./immich');
 const { Store } = require('./store');
 const { makeMovie } = require('./movie');
+const { toPlayable } = require('./motion');
 const { facePath } = require('./faces-path');
 
 if (process.env.GALERIA_DATA) app.setPath('userData', process.env.GALERIA_DATA);
@@ -19,7 +20,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png' };
 const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 
-let win, store, config, client, thumbs, movieAbort;
+let win, store, config, client, thumbs, motions, movieAbort;
 
 /* ---------- ustawienia ---------- */
 const saveConfig = () => store.write('config', config);
@@ -43,9 +44,9 @@ const publicState = () => ({
 const need = () => { if (!client) throw new ImmichError('auth', 'Najpierw połącz się z Immichem.'); return client; };
 const checkId = (id) => { if (!UUID.test(id)) throw new Error('Niepoprawny identyfikator.'); return id; };
 
-/* ---------- miniatury: pamięć podręczna na dysku, najnowsze żądania pierwsze ---------- */
-class Thumbs {
-  constructor(dir) { this.dir = dir; this.active = 0; this.waiting = []; this.inflight = new Map(); }
+/* ---------- miniatury i ruch z Live Photos: pamięć podręczna na dysku, najnowsze żądania pierwsze ---------- */
+class DiskCache {
+  constructor(dir, limit, load) { this.dir = dir; this.limit = limit; this.load = load; this.active = 0; this.waiting = []; this.inflight = new Map(); }
   file(kind, id) { return path.join(this.dir, kind, id.slice(0, 2), id); }
   async get(kind, id) {
     const file = this.file(kind, id);
@@ -56,10 +57,9 @@ class Thumbs {
     return this.inflight.get(k);
   }
   async fetch(kind, id, file) {
-    if (this.active >= 10) await new Promise((r) => this.waiting.push(r)); else this.active++;
+    if (this.active >= this.limit) await new Promise((r) => this.waiting.push(r)); else this.active++;
     try {
-      const r = await need().request(`/assets/${id}/thumbnail?size=thumbnail`);
-      const buf = Buffer.from(await r.arrayBuffer());
+      const buf = await this.load(id);
       await fsp.mkdir(path.dirname(file), { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
       await fsp.writeFile(tmp, buf).then(() => fsp.rename(tmp, file)).catch(() => {}); // pełny dysk nie blokuje podglądu
@@ -67,6 +67,8 @@ class Thumbs {
     } finally { const next = this.waiting.pop(); if (next) next(); else this.active--; }
   }
 }
+const loadThumb = async (id) => Buffer.from(await (await need().request(`/assets/${id}/thumbnail?size=thumbnail`)).arrayBuffer());
+const loadMotion = async (id) => toPlayable(Buffer.from(await (await need().request(`/assets/${id}/video/playback`, { timeout: 60000 })).arrayBuffer()), ffmpegPath);
 function sniff(b) {
   if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
   if (b[0] === 0x89) return 'image/png';
@@ -93,6 +95,14 @@ async function serve(request) {
     if (kind === 'preview') {
       const r = await need().request(`/assets/${id}/thumbnail?size=preview`, { signal: request.signal });
       return new Response(r.body, { headers: { 'Content-Type': r.headers.get('content-type') || 'image/jpeg', 'Cache-Control': 'max-age=86400' } });
+    }
+    if (kind === 'motion') {
+      const b = await motions.get(kind, id), h = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes' };
+      const m = (request.headers.get('range') || '').match(/^bytes=(\d+)-(\d*)$/); // bez zakresów odtwarzacz nie umie przewijać
+      if (!m) return new Response(b, { headers: { ...h, 'Content-Length': String(b.length) } });
+      const from = Number(m[1]), to = Math.min(m[2] ? Number(m[2]) : Infinity, b.length - 1);
+      if (from > to) return new Response('', { status: 416, headers: { 'Content-Range': `bytes */${b.length}` } });
+      return new Response(b.subarray(from, to + 1), { status: 206, headers: { ...h, 'Content-Length': String(to - from + 1), 'Content-Range': `bytes ${from}-${to}/${b.length}` } });
     }
     if (kind === 'video') {
       const range = request.headers.get('range');
@@ -239,7 +249,7 @@ const handlers = {
   },
   async makeMovie({ items, format, title, titlePng, useMusic }) {
     if (movieAbort) throw new Error('Jeden film już się robi. Poczekaj, aż skończy.');
-    const list = items.slice(0, 40).map((i) => ({ id: checkId(i.id), v: !!i.v, d: Number(i.d) || 0, r: Number(i.r) || 1 }));
+    const list = items.slice(0, 40).map((i) => ({ id: checkId(i.id), v: !!i.v, m: i.m ? checkId(i.m) : null, d: Number(i.d) || 0, r: Number(i.r) || 1 }));
     if (!list.length) throw new Error('Wybierz przynajmniej jedno zdjęcie.');
     const music = useMusic && config.music && fs.existsSync(config.music) ? config.music : null;
     movieAbort = new AbortController();
@@ -316,7 +326,9 @@ app.on('window-all-closed', () => app.quit());
 app.whenReady().then(async () => {
   store = new Store(app.getPath('userData'));
   config = store.read('config', {});
-  thumbs = new Thumbs(path.join(app.getPath('userData'), 'miniatury'));
+  const cacheDir = path.join(app.getPath('userData'), 'miniatury');
+  thumbs = new DiskCache(cacheDir, 10, loadThumb);
+  motions = new DiskCache(cacheDir, 2, loadMotion);
   await loadClient();
   protocol.handle('galeria', serve);
   faces.start();

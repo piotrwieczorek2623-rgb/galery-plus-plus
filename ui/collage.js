@@ -118,7 +118,7 @@ export function openMovieDialog(items, title, sub, state) {
   const name = h('input', { class: 'field', value: title, maxLength: 60 });
   const label = h('span', { class: 'grow' }), none = h('button', { type: 'button', class: 'btn', onclick: () => api('clearMusic').then(upd, fail) }, 'Bez muzyki');
   const upd = (s) => { state.music = s.music; label.textContent = s.music || 'Bez muzyki'; none.hidden = !s.music; };
-  const secs = list.reduce((s, a) => s + (a.v ? Math.min(5, Math.max(2, a.d || 4)) : 3.6) - 0.8, 0.8);
+  const secs = list.reduce((s, a) => s + (a.v ? Math.min(5, Math.max(2, a.d || 4)) : a.m ? 3 : 3.6) - 0.8, 0.8);
   const d = dialog('', h('form', { onsubmit: async (e) => {
     e.preventDefault(); d.close();
     const t = toast('Robię film…', { time: 0 }), stop = [['Przerwij', () => api('cancelMovie')]];
@@ -126,7 +126,7 @@ export function openMovieDialog(items, title, sub, state) {
     movie.progress(0);
     try {
       const text = name.value.trim();
-      const r = await api('makeMovie', { items: list, format: fmtSel.value, title: text, titlePng: text ? await titleCard(text, text === title ? sub : '', fmtSel.value) : null, useMusic: !!state.music });
+      const r = await api('makeMovie', { items: list, format: fmtSel.value, title: text, titlePng: text ? await titleCard(text, text === title ? sub : '', fmtSel.value) : null, useMusic: !!state.music }).finally(() => { movie.progress = null; });
       t.set(`Film zapisany w ${short(r.out)}` + (r.skipped ? `. Pominięte pliki, których nie dało się odczytać: ${r.skipped}.` : ''), { actions: [['Obejrzyj', () => api('openFile', r.out)], ['Pokaż w folderze', () => api('showFile', r.out)], ['Zamknij', (x) => x.close()]] });
     } catch (err) { t.close(); if (err.code === 'cancelled') toast('Przerwane, film nie powstał.'); else fail(err); }
   } }, h('h2', {}, 'Nowy film'),

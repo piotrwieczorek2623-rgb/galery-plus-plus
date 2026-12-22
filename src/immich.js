@@ -112,6 +112,7 @@ function unpackBucket(b) {
     if (!/(z|[+-]\d\d:?\d\d)$/i.test(iso)) iso += 'Z';
     const o = { id, t: Date.parse(iso) + (b.localOffsetHours?.[i] || 0) * 3600e3, r: b.ratio?.[i] || 1 };
     if (!b.isImage[i]) { o.v = 1; o.d = parseDuration(b.duration?.[i]); }
+    if (b.livePhotoVideoId?.[i]) o.m = b.livePhotoVideoId[i]; // Live Photo: id krótkiego filmu
     if (b.isFavorite[i]) o.f = 1;
     if (b.city?.[i]) o.c = b.city[i];
     if (b.country?.[i]) o.k = b.country[i];
