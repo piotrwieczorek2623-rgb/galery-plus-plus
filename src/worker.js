@@ -6,9 +6,10 @@ const path = require('path');
 const { Engine, FaceDb, facePath } = require('./faces');
 const { Immich, pool } = require('./immich');
 const { PlaceModel, PlaceDb, suggest } = require('./places');
+const { Things } = require('./things');
 
 let dir, models, db, engine, client, list = [], paused = false, running = null, again = false;
-let placeDb, placeModel, scan = null;
+let placeDb, placeModel, things, stamp = 0, scan = null;
 const port = process.parentPort;
 const send = (m) => port.postMessage(m);
 try { os.setPriority(10); } catch { /* bez znaczenia */ }
@@ -17,6 +18,41 @@ let last = 0;
 function progress(state, done, total, force) {
   if (!force && Date.now() - last < 400) return;
   last = Date.now(); send({ event: 'progress', data: { state, done, total } });
+}
+
+// Miniatura z dysku albo z serwera -> wektor CLIP. Służy i do szukania, i do „Skanuj miejsca”.
+const model = () => (placeModel ??= PlaceModel.load(models, threads()).catch((e) => { placeModel = null; throw e; }));
+async function embed(c, id) {
+  const net = await model();
+  let buf = await fsp.readFile(path.join(dir, 'miniatury', 'thumb', id.slice(0, 2), id)).catch(() => null);
+  try { buf ??= Buffer.from(await (await c.request(`/assets/${id}/thumbnail?size=thumbnail`)).arrayBuffer()); }
+  catch (e) { if (e.code !== 'server') throw e; }
+  if (!buf) return;
+  try { const v = await net.embed(buf); if (c === client) { placeDb.put(id, v); stamp++; } } catch (e) { console.error('Obraz: pominięto', id, e.message); }
+}
+
+// Co jest na zdjęciach: przegląda bibliotekę raz, od najnowszych. Zwraca false, gdy trzeba było przerwać.
+async function look() {
+  const have = placeDb.ids(), todo = list.filter((a) => !have.has(a[0])), total = list.length, c = client;
+  let done = total - todo.length, last = 0;
+  const tell = (state, force) => { if (!force && Date.now() - last < 400) return; last = Date.now(); send({ event: 'things', data: { state, done, total } }); };
+  if (!todo.length) { tell('done', true); return true; }
+  if (paused) { tell('paused', true); return true; }
+  tell('working', true);
+  const STOP = Symbol('stop');
+  try {
+    await pool(todo, 3, async ([id]) => {
+      if (paused || c !== client) throw STOP;
+      await embed(c, id);
+      done++; tell('working');
+    });
+    tell('done', true);
+    return true;
+  } catch (e) {
+    if (e !== STOP) console.error('Obraz:', e.message);
+    tell(e === STOP ? 'paused' : e.code === 'offline' ? 'offline' : 'error', true);
+    return e === STOP || (e.code !== 'offline' && e.code !== 'auth'); // twarze mogą liczyć się dalej
+  }
 }
 
 async function work() {
@@ -63,7 +99,7 @@ async function work() {
 }
 function kick() {
   if (running) { again = true; return; }
-  running = work().catch((e) => { console.error(e); progress('error', 0, list.length, true); }).finally(() => { running = null; if (again) { again = false; kick(); } });
+  running = look().then((ok) => (ok ? work() : progress('offline', list.length - db.todo(list).length, list.length, true))).catch((e) => { console.error(e); progress('error', 0, list.length, true); }).finally(() => { running = null; if (again) { again = false; kick(); } });
 }
 
 const threads = () => Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
@@ -86,36 +122,32 @@ async function scanPlaces(items, hints = []) {
     const sample = [...known.values()].flatMap((l) => l.filter((_, i) => i % Math.ceil(l.length / 30) === 0)).slice(0, 900);
     const need = [...todo, ...sample].filter((a) => !placeDb.get(a.id)), total = need.length;
     let done = 0, last = 0;
-    placeModel ??= await PlaceModel.load(models, threads());
     tell('images', 0, total);
     await pool(need, 3, async ({ id }) => {
       check();
-      let buf = await fsp.readFile(path.join(dir, 'miniatury', 'thumb', id.slice(0, 2), id)).catch(() => null);
-      try { buf ??= Buffer.from(await (await c.request(`/assets/${id}/thumbnail?size=thumbnail`)).arrayBuffer()); }
-      catch (e) { if (e.code !== 'server') throw e; }
-      if (buf) try { placeDb.put(id, await placeModel.embed(buf)); } catch (e) { console.error('Miejsca: pominięto', id, e.message); }
+      if (!placeDb.get(id)) await embed(c, id); // mogło je w międzyczasie policzyć przeglądanie w tle
       done++;
       if (Date.now() - last > 300) { last = Date.now(); tell('images', done, total); }
     });
     check();
     tell('match', total, total);
-    const memo = new Map(), hinted = new Set(placeModel.cities.flatMap(([n, , cc], i) => (hints.includes(n + '|' + cc) ? [i] : [])));
-    const guess = (id) => { if (!memo.has(id)) { const v = placeDb.get(id); memo.set(id, v ? placeModel.guess(v, hinted) : null); } return memo.get(id); };
-    const groups = suggest({ items, paths, cities: placeModel.cities, guess, emb: (id) => placeDb.get(id), rejected: placeDb.rejected(), twins: sample.map((a) => [a, placeDb.get(a.id)]).filter((x) => x[1]) });
+    const net = await model(), memo = new Map(), hinted = new Set(net.cities.flatMap(([n, , cc], i) => (hints.includes(n + '|' + cc) ? [i] : [])));
+    const guess = (id) => { if (!memo.has(id)) { const v = placeDb.get(id); memo.set(id, v ? net.guess(v, hinted) : null); } return memo.get(id); };
+    const groups = suggest({ items, paths, cities: net.cities, guess, emb: (id) => placeDb.get(id), rejected: placeDb.rejected(), twins: sample.map((a) => [a, placeDb.get(a.id)]).filter((x) => x[1]) });
     return { groups, todo: todo.length };
   } finally { scan = null; }
 }
 
 const commands = {
-  init(o) { dir = o.dir; models = o.models; db = new FaceDb(path.join(dir, 'twarze.db')); placeDb = new PlaceDb(path.join(dir, 'miejsca.db')); },
+  init(o) { dir = o.dir; models = o.models; db = new FaceDb(path.join(dir, 'twarze.db')); placeDb = new PlaceDb(path.join(dir, 'miejsca.db')); things = new Things(models); },
   client(o) { client = o ? new Immich(o.base, o.key) : null; },
   async library(items) { // [id, czas], od najnowszych
     list = items;
     if (items.length) for (const f of db.prune(new Set(items.map((a) => a[0])))) await fsp.rm(facePath(dir, f), { force: true });
-    if (items.length && !scan) placeDb.prune(new Set(items.map((a) => a[0])));
+    if (items.length && !scan) { placeDb.prune(new Set(items.map((a) => a[0]))); stamp++; }
     if (client) kick();
   },
-  pause(v) { paused = !!v; if (!paused && client) kick(); else if (!running) progress('paused', list.length - db.todo(list).length, list.length, true); },
+  pause(v) { paused = !!v; if (!paused && client) kick(); else if (!running) { const have = placeDb.ids(); send({ event: 'things', data: { state: 'paused', done: list.filter((a) => have.has(a[0])).length, total: list.length } }); progress('paused', list.length - db.todo(list).length, list.length, true); } },
   async reset() {
     client = null; list = [];
     if (scan) scan.stop = true;
@@ -124,9 +156,11 @@ const commands = {
     db.close(); placeDb.close();
     for (const f of ['twarze.db', 'twarze.db-wal', 'twarze.db-shm', 'twarze', 'miejsca.db', 'miejsca.db-wal', 'miejsca.db-shm']) await fsp.rm(path.join(dir, f), { recursive: true, force: true });
     db = new FaceDb(path.join(dir, 'twarze.db'));
-    placeDb = new PlaceDb(path.join(dir, 'miejsca.db'));
+    placeDb = new PlaceDb(path.join(dir, 'miejsca.db')); stamp++;
   },
   scanPlaces,
+  words: () => ({ things: things.things.map(({ n, a }) => ({ n, a })), forms: things.forms }),
+  seen: (ks) => things.seen(ks, () => placeDb.rows(), stamp),
   placeCities: () => PlaceModel.cities(models),
   stopScan() { if (scan) scan.stop = true; },
   rejectPlace: (ids, city) => placeDb.reject(ids, city),

@@ -63,6 +63,8 @@ class PlaceDb {
     this.putQ = this.db.prepare('INSERT OR REPLACE INTO clip VALUES(?,?)');
   }
   get(id) { const r = this.getQ.get(id); return r && vec(r.emb); }
+  ids() { return new Set(this.db.prepare('SELECT asset FROM clip').all().map((r) => r.asset)); }
+  *rows() { for (const r of this.db.prepare('SELECT asset, emb FROM clip').iterate()) yield { asset: r.asset, v: vec(r.emb) }; }
   put(id, v) { this.putQ.run(id, Buffer.from(v.buffer, v.byteOffset, v.byteLength)); }
   reject(ids, city) { const q = this.db.prepare('INSERT OR IGNORE INTO no VALUES(?,?)'); this.db.exec('BEGIN'); for (const i of ids) q.run(i, city); this.db.exec('COMMIT'); }
   rejected() { return new Set(this.db.prepare('SELECT asset, city FROM no').all().map((r) => r.asset + '|' + r.city)); }

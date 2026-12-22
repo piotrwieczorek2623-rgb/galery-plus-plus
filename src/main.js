@@ -146,6 +146,7 @@ const faces = {
     const p = this.proc = utilityProcess.fork(path.join(__dirname, 'worker.js'), [], { serviceName: 'Galeria++ twarze' });
     p.on('message', (m) => {
       if (m.event === 'progress') { this.progress = m.data; win?.webContents.send('facesProgress', m.data); return; }
+      if (m.event === 'things') { win?.webContents.send('thingsProgress', m.data); return; }
       if (m.event === 'places') { win?.webContents.send('placesProgress', m.data); return; }
       if (m.event === 'people') { win?.webContents.send('peopleChanged'); return; }
       const w = this.waiting.get(m.id); this.waiting.delete(m.id);
@@ -154,7 +155,7 @@ const faces = {
     p.on('exit', (code) => {
       if (this.proc !== p) return;
       this.proc = null;
-      for (const w of this.waiting.values()) w.bad(new Error('Rozpoznawanie twarzy przerwało pracę.'));
+      for (const w of this.waiting.values()) w.bad(new Error('Rozpoznawanie zdjęć przerwało pracę.'));
       this.waiting.clear();
       if (quitting) return;
       console.error('Proces twarzy zakończył się, kod', code);
@@ -166,7 +167,7 @@ const faces = {
   },
   login() { this.call('client', client && { base: client.base, key: client.key }).catch(console.error); },
   call(cmd, ...args) {
-    if (!this.proc) return Promise.reject(new Error('Rozpoznawanie twarzy nie działa. Uruchom aplikację ponownie.'));
+    if (!this.proc) return Promise.reject(new Error('Rozpoznawanie zdjęć nie działa. Uruchom aplikację ponownie.'));
     return new Promise((ok, bad) => { const id = ++this.seq; this.waiting.set(id, { ok, bad }); this.proc.postMessage({ id, cmd, args }); });
   },
 };
@@ -227,6 +228,8 @@ const handlers = {
     await store.write('places', all);
   },
   scanPlaces: (items, hints) => faces.call('scanPlaces', items, hints),
+  words: () => faces.call('words'),
+  seen: (ks) => faces.call('seen', ks.map(Number).slice(0, 40)),
   placeCities: () => faces.call('placeCities'),
   stopScan: () => faces.call('stopScan'),
   rejectPlace: (ids, city) => faces.call('rejectPlace', ids.map(checkId), String(city)),
