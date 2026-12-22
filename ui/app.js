@@ -1,0 +1,287 @@
+import { h, api, thumb, preview, face, toast, fail, dialog } from './dom.js';
+import { Grid } from './grid.js';
+import { openViewer, openPlayer } from './viewer.js';
+import { drawCollage, openStudio, openMovieDialog, movie, LAYOUTS } from './collage.js';
+import * as L from './lib.js';
+
+const S = { state: null, assets: [], byId: new Map(), people: [], main: [], rest: [], memories: [], personal: [], view: ['library'], offline: false, faces: null, syncing: null };
+const root = document.getElementById('app');
+let ui = null, grid = null;
+
+const setAssets = (l) => { S.assets = l; S.byId = new Map(l.map((a) => [a.id, a])); S.memStale = true; };
+const pickIds = (ids) => ids.map((i) => S.byId.get(i)).filter(Boolean).sort((a, b) => b.t - a.t);
+const setPeople = (l) => { S.people = l; Object.assign(S, L.splitPeople(l, S.state.minPhotos)); S.personalStale = true; };
+const personById = (id) => S.people.find((p) => p.id === id);
+
+/* ---------- logowanie ---------- */
+function login(msg = '') {
+  ui = null; dropGrid();
+  let byKey = false;
+  const addr = h('input', { class: 'field', name: 'address', required: true, placeholder: 'np. 192.168.1.10', value: S.state.url, autofocus: true });
+  const mail = h('input', { class: 'field', type: 'email', required: true, autocomplete: 'username' }), pass = h('input', { class: 'field', type: 'password', required: true });
+  const key = h('input', { class: 'field', type: 'password' });
+  const err = h('p', { class: 'err', role: 'alert' }, msg), go = h('button', { class: 'btn main' }, 'Połącz');
+  const a = [h('label', { class: 'f' }, 'E-mail w Immichu', mail), h('label', { class: 'f' }, 'Hasło', pass)], b = h('label', { class: 'f', hidden: true }, 'Klucz API', key);
+  const swap = h('button', { type: 'button', class: 'link', onclick: () => { byKey = !byKey; a.forEach((x) => { x.hidden = byKey; x.querySelector('input').required = !byKey; }); b.hidden = !byKey; key.required = byKey; swap.textContent = byKey ? 'Zaloguj się e-mailem i hasłem' : 'Mam klucz API'; } }, 'Mam klucz API');
+  root.replaceChildren(h('div', { class: 'login' }, h('form', { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = ''; go.disabled = true; go.textContent = 'Łączę…';
+    try {
+      S.state = await api('connect', byKey ? { address: addr.value, apiKey: key.value } : { address: addr.value, email: mail.value, password: pass.value });
+      setAssets([]); setPeople([]); start();
+    } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = 'Połącz'; }
+  } }, h('div', {}, h('h1', {}, 'Galeria++'), h('p', { class: 'dim' }, 'Połącz się ze swoim Immichem. Hasła nie zapisuję, a w Immichu niczego nie zmieniam ani nie usuwam.')),
+    h('label', { class: 'f' }, 'Adres serwera', addr), a, b, err, h('div', { class: 'row' }, go, swap))));
+}
+
+/* ---------- szkielet ---------- */
+const NAV = [['library', 'Biblioteka'], ['memories', 'Wspomnienia'], ['people', 'Osoby'], ['places', 'Miejsca'], ['favorites', 'Ulubione'], ['videos', 'Filmy']];
+function shell() {
+  ui = { nav: h('nav'), foot: h('div', { class: 'foot' }), title: h('h1'), sub: h('span', { class: 'dim' }), tools: h('div', { class: 'row' }), banner: h('div', { class: 'banner', hidden: true }), view: h('div', { class: 'view' }) };
+  ui.search = h('input', { class: 'field', type: 'search', placeholder: 'Osoba, miejsce, data…', 'aria-label': 'Szukaj', oninput: () => { clearTimeout(ui.st); ui.st = setTimeout(() => { const q = ui.search.value.trim(); if (q) open('search', q); else if (S.view[0] === 'search') open('library'); }, 250); } });
+  ui.main = h('main', { class: 'main' }, h('header', { class: 'top' }, h('div', { class: 'grow' }, ui.title, ui.sub), ui.tools, ui.search), ui.banner, ui.view);
+  root.replaceChildren(h('div', { class: 'shell' }, h('aside', { class: 'side' }, h('div', { class: 'brand' }, 'Galeria++'), ui.nav, ui.foot), ui.main));
+}
+function chrome() {
+  if (!ui) return;
+  const n = { library: S.assets.length, people: S.main.length, favorites: S.assets.filter((a) => a.f).length, videos: S.assets.filter((a) => a.v).length };
+  const cur = { person: 'people', place: 'places', items: 'memories' }[S.view[0]] || S.view[0];
+  ui.nav.replaceChildren(...NAV.map(([k, l]) => h('button', { class: 'nav', 'aria-current': k === cur ? 'page' : null, onclick: () => { ui.search.value = ''; open(k); } }, l, n[k] ? h('span', { class: 'count' }, n[k].toLocaleString('pl-PL')) : null)));
+  const f = S.faces, foot = [];
+  if (S.syncing && S.syncing.total) foot.push(h('span', { class: 'dim' }, `Wczytuję bibliotekę: ${S.syncing.n.toLocaleString('pl-PL')} z ${S.syncing.total.toLocaleString('pl-PL')}`));
+  if (f && f.total && f.state !== 'done') {
+    const pct = Math.floor(f.done / f.total * 100);
+    foot.push(h('span', { class: 'dim' }, { working: `Rozpoznaję twarze: ${pct}%`, paused: `Rozpoznawanie twarzy wstrzymane (${pct}%)`, offline: `Rozpoznawanie twarzy czeka na połączenie (${pct}%)`, error: 'Rozpoznawanie twarzy się zatrzymało' }[f.state]),
+      h('div', { class: 'bar' }, h('i', { style: { width: pct + '%' } })),
+      f.state === 'offline' ? null : h('button', { class: 'link', onclick: () => api('pauseFaces', f.state === 'working').then((s) => { S.state = s; }, fail) }, f.state === 'working' ? 'Wstrzymaj' : 'Wznów'));
+  }
+  foot.push(h('button', { class: 'dim', onclick: settings }, 'Ustawienia'));
+  ui.foot.replaceChildren(...foot.filter(Boolean));
+  ui.banner.hidden = !S.offline;
+  if (S.offline) ui.banner.replaceChildren(h('span', {}, S.assets.length ? 'Nie mam połączenia z Immichem, więc pokazuję to, co już znam. Sprawdź, czy VPN jest włączony.' : 'Nie mam połączenia z Immichem. Sprawdź, czy VPN jest włączony.'), h('button', { class: 'btn', onclick: sync }, 'Spróbuj teraz'));
+}
+
+/* ---------- widoki ---------- */
+function dropGrid() { grid?.destroy(); grid = null; }
+let viewSeq = 0;
+function open(...view) { S.view = view; render(); }
+function setView(el, title, sub = '', tools = []) { ui.title.textContent = title; ui.sub.textContent = sub; ui.tools.replaceChildren(...tools.filter(Boolean)); ui.view.replaceWith(el); ui.view = el; }
+
+function showGrid(items, title, { sub = '', before, extra = [], empty, memory } = {}) {
+  dropGrid();
+  if (!items.length && !before) return setView(h('div', { class: 'view' }, h('div', { class: 'empty' }, empty || 'Nic tu jeszcze nie ma.')), title);
+  const range = h('input', { type: 'range', min: 80, max: 320, value: S.state.size, 'aria-label': 'Rozmiar miniatur', oninput: () => { S.state.size = +range.value; grid?.setSize(+range.value); }, onchange: () => api('setOption', 'size', range.value) });
+  let bar = null;
+  grid = new Grid({ size: S.state.size, before, open: view, onSelect: (sel) => {
+    bar?.remove(); bar = null;
+    if (!sel.length) return;
+    const chron = [...sel].reverse();
+    bar = h('div', { class: 'actions' }, h('span', {}, 'Zaznaczono: ' + sel.length),
+      h('button', { class: 'btn main', onclick: () => openStudio(chron, memory?.title || '') }, 'Kolaż'), h('button', { class: 'btn main', onclick: () => openMovieDialog(chron, memory?.title || '', '', S.state) }, 'Film'),
+      h('button', { class: 'btn', onclick: () => download(sel.map((a) => a.id)) }, 'Pobierz'), extra.map(([l, fn]) => h('button', { class: 'btn', onclick: () => fn(sel) }, l)),
+      h('button', { class: 'btn', onclick: () => grid.clear() }, 'Anuluj'));
+    grid.el.append(bar);
+  } });
+  grid.el.addEventListener('wheel', (e) => { if (!e.ctrlKey) return; e.preventDefault(); range.value = S.state.size = Math.max(80, Math.min(320, S.state.size + (e.deltaY < 0 ? 20 : -20))); grid.setSize(S.state.size); }, { passive: false });
+  setView(grid.el, title, sub, [memory ? h('button', { class: 'btn main', onclick: () => play(memory) }, 'Odtwórz') : null, range]);
+  grid.setItems(items);
+}
+const count = (l) => L.plural(l.length, 'element', 'elementy', 'elementów');
+function view(items, i) {
+  const g = grid;
+  openViewer(items, i, { download, person: { chip: (f) => { const p = personById(f.person); return p && S.main.includes(p) ? p : null; }, open: (id) => open('person', id) }, close: (j) => { if (g && g === grid && g.items === items && j !== i) g.scrollTo(j, true); } });
+}
+async function download(ids) {
+  const t = toast('Wybierz folder…', { time: 0 });
+  dl = (p) => t.set(`Pobieram ${p.done} z ${p.total}`, { progress: p.done / p.total });
+  try { const r = await api('saveOriginals', ids); if (r) t.set(`Zapisane w ${r.dir}: ${r.n}.`, { time: 8000 }); else t.close(); } catch (e) { t.close(); fail(e); }
+}
+let dl = () => {};
+
+function render() {
+  if (!ui) return;
+  chrome();
+  const seq = ++viewSeq, [k, arg] = S.view, A = S.assets;
+  if (k === 'library') return showGrid(A, 'Biblioteka', { sub: count(A), empty: S.offline ? 'Tu pojawią się zdjęcia, gdy uda się połączyć z Immichem.' : S.syncing ? 'Wczytuję zdjęcia…' : 'Immich nie ma jeszcze żadnych zdjęć na osi czasu.' });
+  if (k === 'favorites') { const l = A.filter((a) => a.f); return showGrid(l, 'Ulubione', { sub: count(l), empty: 'Zdjęcia oznaczone serduszkiem w Immichu pokażą się tutaj.' }); }
+  if (k === 'videos') { const l = A.filter((a) => a.v); return showGrid(l, 'Filmy', { sub: count(l), empty: 'W bibliotece nie ma filmów.' }); }
+  if (k === 'items') return showGrid([...arg.all].reverse(), arg.title, { sub: `${arg.sub} · ${count(arg.all)}`, memory: arg });
+  if (k === 'places') return places();
+  if (k === 'place') { const l = A.filter((a) => a.c === arg); return showGrid(l, arg, { sub: count(l), memory: l.length > 5 ? mem(arg, l) : null }); }
+  if (k === 'search') return search(arg, seq);
+  if (k === 'people') return people();
+  if (k === 'person') return person(arg, seq);
+  if (k === 'memories') return memories(seq);
+}
+function mem(title, l) { const s = [...l].sort((a, b) => a.t - b.t), items = L.best(s, 24); return { id: title, title, sub: L.dateRange(s[0].t, s.at(-1).t), items, all: s, cover: items[0] }; }
+const play = (m) => openPlayer(m, { music: S.state.music, actions: [['Zapisz jako film', () => openMovieDialog(m.items, m.title, m.sub, S.state)], ['Kolaż', () => openStudio(m.items, m.title)], ['Wszystkie zdjęcia', () => open('items', m)]] });
+
+/* wyszukiwanie: wszystko lokalnie */
+const plain = (s) => s.toLowerCase().replace(/ł/g, 'l').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const MONTHS = Array.from({ length: 12 }, (_, m) => [plain(L.fmt(Date.UTC(2025, m, 5), { month: 'long' })), plain(L.fmt(Date.UTC(2025, m, 5), { day: 'numeric', month: 'long' }).slice(2))]);
+async function search(q, seq) {
+  const tests = [];
+  for (const w of plain(q).split(/[\s,.]+/).filter(Boolean)) {
+    const who = S.people.filter((p) => p.name && plain(p.name).split(/\s+/).some((x) => x.startsWith(w)));
+    const ids = new Set((await Promise.all(who.map((p) => api('faces', 'assets', p.id).catch(() => [])))).flat());
+    const months = w.length >= 3 ? MONTHS.map((m, i) => (m.some((x) => x.startsWith(w)) ? i : -1)).filter((i) => i >= 0) : [];
+    const places = new Map();
+    const inPlace = (s) => { if (!s) return false; let r = places.get(s); if (r == null) places.set(s, r = [s, L.countryPl(s)].some((x) => plain(x).split(/[\s-]+/).some((y) => y.startsWith(w)))); return r; };
+    tests.push((a) => { const d = new Date(a.t); return ids.has(a.id) || String(d.getUTCFullYear()) === w || months.includes(d.getUTCMonth()) || (w.length > 1 && (inPlace(a.c) || inPlace(a.k))) || (a.v && 'filmy'.startsWith(w) && w.length > 3) || (a.f && 'ulubione'.startsWith(w) && w.length > 3); });
+  }
+  if (seq !== viewSeq) return;
+  const l = S.assets.filter((a) => tests.every((t) => t(a)));
+  showGrid(l, `„${q}”`, { sub: count(l), memory: l.length > 5 ? mem(q, l) : null, empty: 'Nic nie pasuje. Możesz szukać po imieniu, mieście, kraju, miesiącu i roku, na przykład „Kraków lipiec 2025”.' });
+}
+
+function places() {
+  dropGrid();
+  const m = new Map();
+  for (const a of S.assets) if (a.c) { let l = m.get(a.c); if (!l) m.set(a.c, l = []); l.push(a); }
+  const l = [...m].sort((a, b) => b[1].length - a[1].length);
+  setView(h('div', { class: 'view' }, h('div', { class: 'scroll' }, l.length ? h('div', { class: 'places' }, l.map(([c, x]) => card(L.best(x.slice(0, 300), 1)[0], c, `${L.countryPl(x[0].k || '')} · ${count(x)}`, () => open('place', c)))) : h('div', { class: 'empty' }, 'Żadne zdjęcie nie ma zapisanego miejsca.'))), 'Miejsca');
+}
+const card = (a, title, sub, onclick, cls = 'card') => h('button', { class: cls, onclick }, h('img', { src: cls === 'hero' ? preview(a.id) : thumb(a.id), alt: '', loading: 'lazy' }), h('span', { class: 'shade' }, h('b', {}, title), h('span', {}, sub)));
+
+/* ---------- osoby ---------- */
+const GROUPS = ['Partner', 'Rodzina', 'Znajomi', 'Inni'];
+const personTile = (p) => h('button', { class: 'person', onclick: () => open('person', p.id) }, h('img', { src: face(p.face), alt: '', loading: 'lazy' }), h('span', {}, p.name || 'Dodaj imię'), h('small', {}, L.photosN(p.count)));
+function people() {
+  dropGrid();
+  const kids = [], groups = [...GROUPS, ''];
+  const used = groups.filter((g) => S.main.some((p) => p.group === g));
+  for (const g of used) kids.push(used.length > 1 ? h('h2', {}, g || 'Bez grupy') : null, h('div', { class: 'people' }, S.main.filter((p) => p.group === g).map(personTile)));
+  const busy = !S.faces || S.faces.state !== 'done';
+  if (!S.main.length) kids.push(h('div', { class: 'empty' }, busy ? 'Przeglądam zdjęcia i szukam twarzy. Osoby pojawią się tutaj, gdy znajdę je na większej liczbie zdjęć.' : 'Nie znalazłem nikogo, kto pojawia się często. Poniżej możesz obniżyć próg.'));
+  const n = h('span', {}, S.state.minPhotos);
+  const range = h('input', { type: 'range', min: 5, max: 200, step: 5, value: S.state.minPhotos, oninput: () => { n.textContent = range.value; }, onchange: () => { S.state.minPhotos = +range.value; api('setOption', 'minPhotos', range.value); setPeople(S.people); S.moreOpen = true; render(); } });
+  if (S.people.length) kids.push(h('details', { open: !!S.moreOpen, ontoggle: (e) => { S.moreOpen = e.target.open; } }, h('summary', {}, `Pozostałe twarze (${S.rest.length})`),
+    h('label', { class: 'row dim' }, 'Pokazuj osoby, które są na co najmniej', n, 'zdjęciach z trzech różnych miesięcy', range), h('div', { class: 'people' }, S.rest.slice(0, 200).map(personTile))));
+  setView(h('div', { class: 'view' }, h('div', { class: 'scroll' }, kids.filter(Boolean))), 'Osoby', S.main.length ? 'Ludzie, którzy pojawiają się na Twoich zdjęciach najczęściej' : '');
+}
+async function reloadPeople() { setPeople(await api('people')); chrome(); }
+async function person(id, seq) {
+  const p = personById(id);
+  if (!p) return open('people');
+  const [ids, similar] = await Promise.all([api('faces', 'assets', id), api('faces', 'similar', id)]).catch((e) => { fail(e); return [[], []]; });
+  if (seq !== viewSeq) return;
+  const l = pickIds(ids), shown = S.main.includes(p);
+  const change = (cmd, ...a) => api('faces', cmd, ...a).then(reloadPeople).catch(fail);
+  const name = h('input', { class: 'field name', value: p.name, placeholder: 'Dodaj imię', 'aria-label': 'Imię', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } }, onchange: async () => {
+    const v = name.value.trim(), other = v && S.people.find((o) => o.id !== id && o.name.toLowerCase() === v.toLowerCase());
+    if (other && await confirmBox(`Masz już osobę „${other.name}”. Połączyć obie w jeden album?`, 'Połącz')) { await change('merge', other.id, id); return open('person', other.id); }
+    await change('set', id, { name: v }); ui.title.textContent = v || 'Bez imienia';
+  } });
+  const group = h('select', { class: 'field', style: { width: 'auto' }, 'aria-label': 'Grupa', onchange: () => change('set', id, { group: group.value }) }, h('option', { value: '' }, 'Bez grupy'), GROUPS.map((g) => h('option', { value: g, selected: g === p.group }, g)));
+  const asks = similar.map((s) => personById(s.id)).filter(Boolean).slice(0, 2).map((o) => { const el = h('div', { class: 'ask' }, h('img', { src: face(p.face), alt: '' }), h('img', { src: face(o.face), alt: '' }), h('span', {}, o.name ? `Czy to też ${o.name}?` : 'Czy to ta sama osoba?', h('br'), h('small', { class: 'dim' }, L.photosN(o.count))),
+    h('button', { class: 'btn', onclick: async () => { await change('notSame', id, o.id); el.remove(); } }, 'Nie'), h('button', { class: 'btn main', onclick: async () => { const keep = o.name && !p.name ? o.id : id; await change('merge', keep, keep === id ? o.id : id); open('person', keep); } }, 'Tak, połącz')); return el; });
+  const before = h('div', {}, h('div', { class: 'phead' }, h('img', { class: 'avatar', src: face(p.face), alt: '' }), h('div', { class: 'row' }, name, group,
+    h('button', { class: 'btn', onclick: () => change('set', id, { show: shown ? 'no' : 'yes' }).then(() => { toast(shown ? 'Ukryte. Znajdziesz tę osobę w „Pozostałych twarzach”.' : 'Album dodany do Osób.'); open('people'); }) }, shown ? 'Ukryj osobę' : 'Pokazuj w Osobach'))), asks);
+  const label = p.name || 'Bez imienia';
+  showGrid(l, label, { sub: count(l), before, memory: l.length > 5 ? { ...mem(p.name || 'Najlepsze chwile', l) } : null, extra: [['To nie ta osoba', async (sel) => { await change('detach', id, sel.map((a) => a.id)); toast(`Usunięte z albumu: ${sel.length}.`); if (personById(id)) open('person', id); else open('people'); }]] });
+}
+function confirmBox(text, yes) {
+  return new Promise((ok) => { let r = false; const d = dialog('', h('div', { class: 'stack' }, h('p', {}, text), h('div', { class: 'end' }, h('button', { class: 'btn', onclick: () => d.close() }, 'Nie'), h('button', { class: 'btn main', onclick: () => { r = true; d.close(); } }, yes)))); d.addEventListener('close', () => ok(r)); });
+}
+
+/* ---------- wspomnienia ---------- */
+async function personal() {
+  if (!S.personalStale) return;
+  S.personalStale = false;
+  const top = S.main.slice(0, 10), out = [];
+  for (const p of top) out.push(L.personMemory(p, pickIds(await api('faces', 'assets', p.id))));
+  const pairs = await api('faces', 'pairs', top.slice(0, 8).map((p) => p.id));
+  S.personal = [...pairs.map((x) => L.pairMemory(personById(x.a), personById(x.b), pickIds(x.assets))), ...out].filter(Boolean);
+}
+async function memories(seq) {
+  const now = L.localNow(), day = Math.floor(now / L.DAY);
+  if (S.memStale || S.memDay !== day) { S.memories = L.buildMemories(S.assets, now); S.memStale = false; S.memDay = day; }
+  await personal().catch(console.error);
+  if (seq !== viewSeq) return;
+  dropGrid();
+  const shelves = [...S.memories];
+  if (S.personal.length) shelves.splice(Math.min(2, shelves.length), 0, { title: 'Ludzie', list: S.personal });
+  if (!shelves.length) return setView(h('div', { class: 'view' }, h('div', { class: 'empty' }, S.syncing ? 'Wczytuję zdjęcia, wspomnienia za chwilę się ułożą.' : 'Za mało zdjęć, żeby ułożyć z nich wspomnienia.')), 'Wspomnienia');
+  const pool = shelves.filter((s) => s.title !== 'Miesiące').flatMap((s) => s.list), today = shelves[0].title === 'Tego dnia' ? shelves[0].list[0] : null;
+  const hero = today || pool[day % pool.length] || shelves[0].list[0];
+  const wide = hero.items.filter((a) => !a.v && a.r > 1.2), big = wide.find((a) => a.f) || wide[Math.floor(wide.length / 3)] || hero.cover;
+  const kinds = Object.keys(LAYOUTS), collages = pool.filter((m) => m.all.filter((a) => !a.v).length >= 8).filter((m, i, l) => i % Math.max(1, Math.floor(l.length / 6)) === 0).slice(0, 6);
+  const io = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { io.unobserve(e.target); e.target.draw(); } });
+  const strip = h('div', { class: 'strip' }, collages.map((m, i) => { const layout = kinds[(i + day) % kinds.length], c = h('canvas'); c.draw = () => drawCollage(c, { items: m.items, layout, title: m.title, width: 540 }).catch(() => c.parentElement?.remove()); io.observe(c); return h('button', { class: 'card sq', 'aria-label': `Kolaż: ${m.title}`, onclick: () => openStudio(m.items, m.title, layout) }, c); }));
+  const rows = shelves.map((s) => h('section', { class: 'shelf' }, h('h2', {}, s.title), h('div', { class: 'strip' }, s.list.map((m) => card(m.cover, m.title, m.sub, () => play(m))))));
+  if (collages.length) rows.splice(1, 0, h('section', { class: 'shelf' }, h('h2', {}, 'Kolaże na dziś'), strip));
+  setView(h('div', { class: 'view' }, h('div', { class: 'scroll' }, card(big, hero.title, hero.sub, () => play(hero), 'hero'), rows)), 'Wspomnienia');
+}
+
+/* ---------- ustawienia ---------- */
+async function settings() {
+  const size = h('span', {}, '…');
+  const d = dialog('', h('div', { class: 'stack' }, h('h2', {}, 'Ustawienia'),
+    h('p', {}, 'Serwer: ', S.state.url),
+    h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Miniatury na dysku: ', size), h('button', { class: 'btn', onclick: () => api('clearCache').then(() => { size.textContent = '0 MB'; }, fail) }, 'Wyczyść')),
+    h('button', { class: 'btn', onclick: async () => { d.close(); if (await confirmBox('Rozłączyć z Immichem? Zniknie też to, co galeria wie o osobach: imiona, grupy i rozpoznane twarze. Zdjęcia w Immichu zostają.', 'Rozłącz')) { try { S.state = await api('disconnect'); S.view = ['library']; S.faces = null; login(); } catch (e) { fail(e); } } } }, 'Rozłącz z Immichem'),
+    h('div', { class: 'end' }, h('button', { class: 'btn main', onclick: () => d.close() }, 'Gotowe'))));
+  api('cacheInfo').then((b) => { size.textContent = (b / 1e6).toFixed(0) + ' MB'; }, () => {});
+}
+
+/* ---------- synchronizacja ---------- */
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => { const y = b[i]; return x.id === y.id && x.t === y.t && x.f === y.f && x.c === y.c; });
+let part = [], retry;
+async function sync() {
+  clearTimeout(retry);
+  if (S.syncing) return;
+  S.syncing = { n: 0, total: 0 }; part = [];
+  const fresh = !S.assets.length;
+  let wait = 10 * 60e3;
+  try {
+    const all = await api('sync');
+    S.syncing = null; S.offline = false;
+    const changed = !sameList(all, S.assets) || fresh;
+    if (changed) { setAssets(all); refresh(); } else chrome();
+  } catch (e) {
+    S.syncing = null;
+    if (e.code === 'auth') { S.state = { ...S.state, connected: false }; return login('Immich nie przyjmuje już zapisanego klucza. Zaloguj się ponownie.'); }
+    S.offline = true; wait = 20e3; if (e.code !== 'offline') fail(e);
+    chrome(); if (fresh) render();
+  }
+  retry = setTimeout(sync, wait);
+}
+// Nie przebudowuj widoku pod palcami, gdy ktoś zaznacza, ogląda albo pisze.
+function refresh() {
+  chrome();
+  const busy = grid?.selected.size || document.querySelector('.full, dialog[open]') || ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) && document.activeElement !== ui?.search;
+  if (busy) { clearTimeout(S.later); S.later = setTimeout(refresh, 3000); return; }
+  const g = grid, anchor = g?.items[g.topItem() ?? -1]?.id, top = ui?.view.querySelector('.scroll')?.scrollTop, v = S.view[0];
+  Promise.resolve(render()).then(() => {
+    if (anchor && grid && grid !== g) { const i = grid.items.findIndex((a) => a.id === anchor); if (i > 0) grid.scrollTo(i); }
+    else if (top && S.view[0] === v && !grid) { const s = ui.view.querySelector('.scroll'); if (s) s.scrollTop = top; }
+  });
+}
+window.api.on('libraryPart', ({ items, first, total }) => {
+  if (!S.syncing) return;
+  if (first) part = [];
+  part.push(...items); S.syncing.n = part.length; S.syncing.total = total;
+  // Pierwsze uruchomienie: pokazuj od razu to, co już przyszło.
+  if (!S.byId.size || S.firstLoad) { S.firstLoad = true; clearTimeout(S.pt); S.pt = setTimeout(() => { if (S.syncing) { setAssets([...part]); if (S.view[0] === 'library') refresh(); else chrome(); } else S.firstLoad = false; }, part.length < 500 ? 0 : 700); } else chrome();
+});
+window.api.on('facesProgress', (p) => { S.faces = p; chrome(); if (p.state === 'done' && S.view[0] === 'people') refresh(); });
+window.api.on('peopleChanged', async () => { try { await reloadPeople(); if (['people', 'memories'].includes(S.view[0])) refresh(); } catch (e) { console.error(e); } });
+window.api.on('movieProgress', (p) => movie.progress?.(p));
+window.api.on('downloadProgress', (p) => dl(p));
+document.addEventListener('keydown', (e) => {
+  if (document.querySelector('.full, dialog[open]') || !ui) return;
+  if (e.key === 'Escape' && grid?.selected.size) grid.clear();
+  else if (e.ctrlKey && e.key === 'f') { e.preventDefault(); ui.search.focus(); ui.search.select(); }
+  else if (e.ctrlKey && e.key === 'a' && grid && e.target.tagName !== 'INPUT') { e.preventDefault(); grid.items.forEach((a) => grid.selected.add(a.id)); grid.mark(); }
+});
+
+async function start() {
+  shell(); render(); sync();
+  reloadPeople().then(() => { if (S.view[0] === 'people') render(); }, console.error);
+}
+(async () => {
+  S.state = await api('state');
+  if (!S.state.connected) return login();
+  const lib = await api('cached');
+  if (lib) setAssets(lib);
+  start();
+})().catch(fail);

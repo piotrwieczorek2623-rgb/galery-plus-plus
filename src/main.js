@@ -1,0 +1,308 @@
+'use strict';
+const { app, BrowserWindow, protocol, ipcMain, dialog, safeStorage, shell, Menu, utilityProcess } = require('electron');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const os = require('os');
+const path = require('path');
+const { Immich, ImmichError, findServer, loginForKey, pool } = require('./immich');
+const { Store } = require('./store');
+const { makeMovie } = require('./movie');
+const { facePath } = require('./faces-path');
+
+if (process.env.GALERIA_DATA) app.setPath('userData', process.env.GALERIA_DATA);
+if (!app.requestSingleInstanceLock()) app.quit();
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'galeria', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+
+const UI = path.join(__dirname, '..', 'ui');
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.png': 'image/png' };
+const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+
+let win, store, config, client, thumbs, movieAbort;
+
+/* ---------- ustawienia ---------- */
+const saveConfig = () => store.write('config', config);
+async function loadClient() {
+  client = null;
+  if (!config.url || !config.key) return;
+  try {
+    const raw = Buffer.from(config.key.data, 'base64');
+    client = new Immich(config.url, config.key.enc ? (await safeStorage.decryptStringAsync(raw)).result : raw.toString('utf8'));
+  } catch { /* zmieniony pęk kluczy: trzeba zalogować się ponownie */ }
+}
+async function packKey(key) {
+  return await safeStorage.isAsyncEncryptionAvailable()
+    ? { enc: true, data: (await safeStorage.encryptStringAsync(key)).toString('base64') }
+    : { enc: false, data: Buffer.from(key).toString('base64') };
+}
+const publicState = () => ({
+  connected: !!client, url: config.url || '', paused: !!config.paused, minPhotos: config.minPhotos ?? 20,
+  size: config.size || 150, music: config.music ? path.basename(config.music) : '',
+});
+const need = () => { if (!client) throw new ImmichError('auth', 'Najpierw połącz się z Immichem.'); return client; };
+const checkId = (id) => { if (!UUID.test(id)) throw new Error('Niepoprawny identyfikator.'); return id; };
+
+/* ---------- miniatury: pamięć podręczna na dysku, najnowsze żądania pierwsze ---------- */
+class Thumbs {
+  constructor(dir) { this.dir = dir; this.active = 0; this.waiting = []; this.inflight = new Map(); }
+  file(kind, id) { return path.join(this.dir, kind, id.slice(0, 2), id); }
+  async get(kind, id) {
+    const file = this.file(kind, id);
+    const hit = await fsp.readFile(file).catch(() => null);
+    if (hit) return hit;
+    const k = kind + id;
+    if (!this.inflight.has(k)) this.inflight.set(k, this.fetch(kind, id, file).finally(() => this.inflight.delete(k)));
+    return this.inflight.get(k);
+  }
+  async fetch(kind, id, file) {
+    if (this.active >= 10) await new Promise((r) => this.waiting.push(r)); else this.active++;
+    try {
+      const r = await need().request(`/assets/${id}/thumbnail?size=thumbnail`);
+      const buf = Buffer.from(await r.arrayBuffer());
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      await fsp.writeFile(tmp, buf).then(() => fsp.rename(tmp, file)).catch(() => {}); // pełny dysk nie blokuje podglądu
+      return buf;
+    } finally { const next = this.waiting.pop(); if (next) next(); else this.active--; }
+  }
+}
+function sniff(b) {
+  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b[0] === 0x89) return 'image/png';
+  if (b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return 'application/octet-stream';
+}
+
+async function serve(request) {
+  const u = new URL(request.url);
+  const [, root, kind, id] = u.pathname.split('/');
+  try {
+    if (root !== 'm') {
+      const file = path.join(UI, path.normalize(decodeURIComponent(u.pathname)));
+      if (!file.startsWith(UI + path.sep)) return new Response('', { status: 404 });
+      return new Response(await fsp.readFile(file), { headers: { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' } });
+    }
+    if (kind === 'music') return config.music ? new Response(await fsp.readFile(config.music)) : new Response('', { status: 404 });
+    if (kind === 'face' && /^\d{1,12}$/.test(id)) return new Response(await fsp.readFile(facePath(app.getPath('userData'), Number(id))), { headers: { 'Content-Type': 'image/jpeg' } });
+    checkId(id);
+    if (kind === 'thumb') {
+      const b = await thumbs.get(kind, id);
+      return new Response(b, { headers: { 'Content-Type': sniff(b), 'Cache-Control': 'max-age=86400' } });
+    }
+    if (kind === 'preview') {
+      const r = await need().request(`/assets/${id}/thumbnail?size=preview`, { signal: request.signal });
+      return new Response(r.body, { headers: { 'Content-Type': r.headers.get('content-type') || 'image/jpeg', 'Cache-Control': 'max-age=86400' } });
+    }
+    if (kind === 'video') {
+      const range = request.headers.get('range');
+      const r = await need().request(`/assets/${id}/video/playback`, { headers: range ? { Range: range } : {}, timeout: 0, signal: request.signal });
+      const h = {};
+      for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges']) if (r.headers.get(k)) h[k] = r.headers.get(k);
+      return new Response(r.body, { status: r.status, headers: h });
+    }
+  } catch (e) { return new Response('', { status: e.code === 'offline' ? 504 : 404 }); }
+  return new Response('', { status: 404 });
+}
+
+/* ---------- biblioteka ---------- */
+let syncing = null;
+async function syncLibrary() {
+  const c = need();
+  const buckets = await c.buckets();
+  const total = buckets.reduce((s, b) => s + b.count, 0);
+  const ready = new Array(buckets.length);
+  let sent = 0;
+  const flush = () => {
+    const items = [];
+    const first = sent === 0;
+    while (sent < ready.length && ready[sent]) items.push(...ready[sent++]);
+    if (items.length || first) win?.webContents.send('libraryPart', { items, first, total });
+  };
+  await pool(buckets, 4, async (b, i) => { ready[i] = await c.bucket(b.timeBucket); flush(); });
+  const items = ready.flat();
+  if (c === client) {
+    await store.write('library', items);
+    faces.call('library', items.map((a) => [a.id, a.t])).catch(console.error);
+  }
+  return items;
+}
+
+/* ---------- twarze: osobny proces ---------- */
+const faces = {
+  seq: 0, waiting: new Map(), proc: null,
+  start() {
+    const root = path.join(__dirname, '..').replace('app.asar', 'app.asar.unpacked');
+    const p = this.proc = utilityProcess.fork(path.join(__dirname, 'worker.js'), [], { serviceName: 'Galeria++ twarze' });
+    p.on('message', (m) => {
+      if (m.event === 'progress') { this.progress = m.data; win?.webContents.send('facesProgress', m.data); return; }
+      if (m.event === 'people') { win?.webContents.send('peopleChanged'); return; }
+      const w = this.waiting.get(m.id); this.waiting.delete(m.id);
+      if (m.error) w?.bad(new Error(m.error)); else w?.ok(m.result);
+    });
+    p.on('exit', (code) => {
+      if (this.proc !== p) return;
+      this.proc = null;
+      for (const w of this.waiting.values()) w.bad(new Error('Rozpoznawanie twarzy przerwało pracę.'));
+      this.waiting.clear();
+      if (quitting) return;
+      console.error('Proces twarzy zakończył się, kod', code);
+      win?.webContents.send('facesProgress', this.progress = { state: 'error', done: 0, total: 0 });
+    });
+    this.call('init', { dir: app.getPath('userData'), models: path.join(root, 'models') }).catch(console.error);
+    this.call('pause', !!config.paused).catch(console.error);
+    this.login();
+  },
+  login() { this.call('client', client && { base: client.base, key: client.key }).catch(console.error); },
+  call(cmd, ...args) {
+    if (!this.proc) return Promise.reject(new Error('Rozpoznawanie twarzy nie działa. Uruchom aplikację ponownie.'));
+    return new Promise((ok, bad) => { const id = ++this.seq; this.waiting.set(id, { ok, bad }); this.proc.postMessage({ id, cmd, args }); });
+  },
+};
+let quitting = false;
+
+/* ---------- pliki wynikowe ---------- */
+const safeName = (s) => (String(s || '').replace(/[\/\\:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '') || 'Bez tytułu').slice(0, 90);
+function freePath(dir, name, ext) {
+  let p = path.join(dir, name + ext);
+  for (let i = 2; fs.existsSync(p); i++) p = path.join(dir, `${name} (${i})${ext}`);
+  return p;
+}
+const produced = new Set();
+
+async function forget() { // wszystko, co pochodzi z poprzedniego serwera
+  await store.remove('library');
+  await faces.call('reset');
+  await fsp.rm(thumbs.dir, { recursive: true, force: true });
+}
+
+/* ---------- polecenia z okna ---------- */
+const handlers = {
+  state: publicState,
+  async connect({ address, email, password, apiKey }) {
+    const base = await findServer(address);
+    const key = apiKey?.trim() || await loginForKey(base, email, password, `Galeria++ (${os.hostname()})`);
+    const c = new Immich(base, key);
+    await c.buckets();
+    if (config.url && config.url !== base) await forget();
+    config.url = base; config.key = await packKey(key);
+    await saveConfig();
+    client = c;
+    faces.login();
+    return publicState();
+  },
+  async disconnect() {
+    client = null; delete config.key; delete config.url;
+    await saveConfig(); await forget();
+    return publicState();
+  },
+  cached: () => store.read('library', null),
+  sync: () => (syncing ??= syncLibrary().finally(() => { syncing = null; })),
+  people: () => faces.call('people'),
+  // Odczyty i poprawki osób; lista poleceń jest zamknięta.
+  faces(cmd, ...args) {
+    if (!['assets', 'inAsset', 'similar', 'pairs', 'set', 'merge', 'notSame', 'detach'].includes(cmd)) throw new Error('Nieznane polecenie.');
+    return faces.call(cmd, ...args);
+  },
+  async pauseFaces(v) { config.paused = !!v; await saveConfig(); await faces.call('pause', !!v); return publicState(); },
+  async setOption(k, v) { if (['minPhotos', 'size'].includes(k)) { config[k] = Number(v); await saveConfig(); } return publicState(); },
+  async pickMusic() {
+    const r = await dialog.showOpenDialog(win, { title: 'Wybierz muzykę', defaultPath: app.getPath('music'), properties: ['openFile'],
+      filters: [{ name: 'Muzyka', extensions: ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wav'] }] });
+    if (!r.canceled) { config.music = r.filePaths[0]; await saveConfig(); }
+    return publicState();
+  },
+  async clearMusic() { delete config.music; await saveConfig(); return publicState(); },
+  async saveCollage({ data, title }) {
+    const dir = path.join(app.getPath('pictures'), 'Galeria++');
+    await fsp.mkdir(dir, { recursive: true });
+    const out = freePath(dir, safeName(title || 'Kolaż'), '.jpg');
+    await fsp.writeFile(out, Buffer.from(data));
+    produced.add(out);
+    return out;
+  },
+  async makeMovie({ items, format, title, titlePng, useMusic }) {
+    if (movieAbort) throw new Error('Jeden film już się robi. Poczekaj, aż skończy.');
+    const list = items.slice(0, 40).map((i) => ({ id: checkId(i.id), v: !!i.v, d: Number(i.d) || 0, r: Number(i.r) || 1 }));
+    if (!list.length) throw new Error('Wybierz przynajmniej jedno zdjęcie.');
+    const music = useMusic && config.music && fs.existsSync(config.music) ? config.music : null;
+    movieAbort = new AbortController();
+    try {
+      const r = await makeMovie({ client: need(), ffmpeg: ffmpegPath, items: list, format, title: titlePng ? Buffer.from(titlePng) : null, music,
+        out: freePath(path.join(app.getPath('videos'), 'Galeria++'), safeName(title || 'Film'), '.mp4'),
+        signal: movieAbort.signal, onProgress: (p) => win?.webContents.send('movieProgress', p) });
+      produced.add(r.out);
+      return r;
+    } catch (e) {
+      if (movieAbort.signal.aborted) throw new ImmichError('cancelled', 'Przerwano.');
+      throw e;
+    } finally { movieAbort = null; }
+  },
+  cancelMovie: () => { movieAbort?.abort(); },
+  async saveOriginals(ids) {
+    const r = await dialog.showOpenDialog(win, { title: 'Gdzie zapisać oryginały?', defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Zapisz tutaj' });
+    if (r.canceled) return null;
+    const dir = r.filePaths[0];
+    let n = 0;
+    for (const id of ids) {
+      checkId(id);
+      const res = await need().request(`/assets/${id}/original`, { timeout: 0 });
+      const cd = res.headers.get('content-disposition') || '';
+      const star = cd.match(/filename\*=UTF-8''([^;]+)/i), plain = cd.match(/filename="?([^";]+)"?/i);
+      let name = id;
+      try { name = star ? decodeURIComponent(star[1]) : plain ? decodeURIComponent(plain[1]) : id; } catch { name = plain?.[1] || id; }
+      const ext = path.extname(name) || '.' + ((res.headers.get('content-type') || '').split('/')[1] || 'bin').replace(/[^a-z0-9].*$/i, '');
+      const out = freePath(dir, safeName(path.basename(name, path.extname(name))), ext.replace(/[^.a-z0-9]/gi, '').slice(0, 10));
+      await require('stream/promises').pipeline(require('stream').Readable.fromWeb(res.body), fs.createWriteStream(out + '.part'));
+      await fsp.rename(out + '.part', out);
+      produced.add(out);
+      win?.webContents.send('downloadProgress', { done: ++n, total: ids.length });
+    }
+    return { dir, n };
+  },
+  showFile: (p) => { if (produced.has(p)) shell.showItemInFolder(p); },
+  openFile: (p) => { if (produced.has(p)) return shell.openPath(p).then(() => undefined); },
+  async cacheInfo() {
+    let bytes = 0;
+    const walk = async (d) => { for (const e of await fsp.readdir(d, { withFileTypes: true }).catch(() => [])) { const f = path.join(d, e.name); if (e.isDirectory()) await walk(f); else bytes += (await fsp.stat(f).catch(() => ({ size: 0 }))).size; } };
+    await walk(thumbs.dir);
+    return bytes;
+  },
+  clearCache: () => fsp.rm(thumbs.dir, { recursive: true, force: true }),
+};
+for (const [ch, fn] of Object.entries(handlers)) {
+  ipcMain.handle(ch, async (e, ...a) => {
+    if (!e.senderFrame?.url.startsWith('galeria://app/')) throw new Error('Odmowa');
+    try { return await fn(...a); } catch (err) {
+      if (!err.code) console.error(ch, err);
+      return { __error: { message: err.message, code: err.code } };
+    }
+  });
+}
+
+function createWindow() {
+  Menu.setApplicationMenu(null);
+  win = new BrowserWindow({
+    width: 1360, height: 860, minWidth: 820, minHeight: 560, backgroundColor: '#131315', title: 'Galeria++', show: false,
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('before-input-event', (_e, i) => { if (i.type === 'keyDown' && i.key === 'F11') win.setFullScreen(!win.isFullScreen()); });
+  win.on('closed', () => { win = null; movieAbort?.abort(); });
+  win.loadURL('galeria://app/index.html');
+}
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => app.quit());
+app.whenReady().then(async () => {
+  store = new Store(app.getPath('userData'));
+  config = store.read('config', {});
+  thumbs = new Thumbs(path.join(app.getPath('userData'), 'miniatury'));
+  await loadClient();
+  protocol.handle('galeria', serve);
+  faces.start();
+  createWindow();
+});

@@ -1,0 +1,49 @@
+# Galeria++
+
+Desktopowa galeria dla Linux Mint. Łączy się z Immichem i pokazuje wszystkie zdjęcia i filmy jak telefon: oś czasu, osoby, wspomnienia, kolaże i filmy.
+
+## Instalacja
+
+Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.1.0_amd64.deb` albo w folderze, w którym leży:
+
+```
+sudo apt install ./galeria-plus-plus_0.1.0_amd64.deb
+```
+
+Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (samo IP wystarczy, port 2283 dopisze się sam), e-mail i hasło. Dysku SMB nie trzeba podpinać, ale VPN musi działać.
+
+## Co robi ze zdjęciami
+
+- W Immichu tylko czyta. Jedyny zapis to klucz API z prawem do odczytu, tworzony przy logowaniu. Hasło nie jest zapisywane.
+- Twarze rozpoznaje na tym komputerze, na podglądach, które Immich już ma. Raspberry Pi tylko wysyła pliki. Uczenie maszynowe w Immichu może być wyłączone.
+- Album dostaje osoba, która jest na co najmniej 20 zdjęciach z trzech różnych miesięcy. Próg zmienisz na dole strony „Osoby”.
+- Kolaże zapisuje w `Obrazy/Galeria++` (lub `Pictures`), filmy w `Wideo/Galeria++` (lub `Videos`).
+- Miniatury, imiona i rozpoznane twarze leżą w `~/.config/Galeria++`.
+
+## Praca nad kodem
+
+Najpierw skopiuj większy model z zainstalowanej apki, a potem doinstaluj resztę:
+
+```
+cp "/opt/Galeria++/resources/app.asar.unpacked/models/w600k_r50.onnx" models/
+npm install --cpu=wasm32
+npm start      # uruchom
+npm test       # testy
+npm run deb    # zbuduj instalator w dist/
+```
+
+| Plik | Rola |
+| --- | --- |
+| `src/main.js` | okno, ustawienia, miniatury, polecenia z interfejsu |
+| `src/immich.js` | klient API Immicha |
+| `src/worker.js`, `src/faces.js` | osobny proces: wykrywanie twarzy i grupowanie w osoby |
+| `src/movie.js` | składanie filmów przez ffmpeg |
+| `ui/lib.js` | dobór zdjęć, wspomnienia, układy kolaży |
+| `ui/` | interfejs |
+| `test/mock-immich.js` | udawany serwer Immich |
+
+`--cpu=wasm32` wybiera bibliotekę obrazów sharp w wersji WebAssembly. Natywna może kłócić się z glib w Electronie na Linuksie.
+
+## Modele
+
+`models/det_10g.onnx` i `models/w600k_r50.onnx` pochodzą z paczki `buffalo_l` projektu InsightFace (https://github.com/deepinsight/insightface/releases/tag/v0.7). Jej autorzy pozwalają używać modeli tylko niekomercyjnie, więc apki z nimi nie wolno sprzedawać. ffmpeg z `ffmpeg-static` jest na licencji GPL.
