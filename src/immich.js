@@ -1,6 +1,6 @@
 'use strict';
-// Klient API Immicha. Wyłącznie odczyt: jedyny zapis to utworzenie klucza API przy logowaniu.
-const PERMISSIONS = ['asset.read', 'asset.view', 'asset.download'];
+// Klient API Immicha. Zapisuje tylko dwie rzeczy: klucz API przy logowaniu i zdjęcia przenoszone do kosza (i z powrotem) na polecenie użytkownika.
+const PERMISSIONS = ['asset.read', 'asset.view', 'asset.download', 'asset.delete'];
 
 class ImmichError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -75,7 +75,7 @@ class Immich {
       throw new ImmichError('offline', 'Brak połączenia z serwerem.');
     }
     if (r.status === 401) throw new ImmichError('auth', 'Klucz dostępu wygasł albo został usunięty.');
-    if (r.status === 403) throw new ImmichError('auth', 'Klucz dostępu nie ma potrzebnych uprawnień.');
+    if (r.status === 403) throw Object.assign(new ImmichError('auth', 'Klucz dostępu nie ma potrzebnych uprawnień.'), { status: 403 });
     if (!r.ok) throw Object.assign(new ImmichError('server', `Serwer odpowiedział błędem ${r.status}.`), { status: r.status });
     return r;
   }
@@ -84,6 +84,31 @@ class Immich {
   buckets() { return this.json('/timeline/buckets?visibility=timeline&withStacked=true'); }
   async bucket(timeBucket) {
     return unpackBucket(await this.json(`/timeline/bucket?visibility=timeline&withStacked=true&timeBucket=${encodeURIComponent(timeBucket)}`, { timeout: 60000 }));
+  }
+  // Z wyłączonym koszem Immich kasuje pliki od razu na dobre, więc trzeba to sprawdzić przed usuwaniem.
+  async trashInfo() {
+    const [f, c] = await Promise.all([this.json('/server/features'), this.json('/server/config')]);
+    return { on: f.trash === true, days: Number(c.trashDays) || 0 };
+  }
+  // Do kosza, nigdy na stałe (force: false). Zwraca to, co się udało, bo duża paczka idzie w częściach.
+  async trash(ids) {
+    if (!(await this.trashInfo()).on) throw new ImmichError('notrash', 'Kosz w Immichu jest wyłączony.');
+    return this.inParts(ids, (part) => this.request('/assets', { method: 'DELETE', body: { ids: part, force: false } }));
+  }
+  restore(ids) { return this.inParts(ids, (part) => this.request('/trash/restore/assets', { method: 'POST', body: { ids: part } })); }
+  async inParts(ids, send) {
+    const done = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      const part = ids.slice(i, i + 500);
+      try { await send(part); } catch (e) {
+        if (done.length) return { done, error: e.message };
+        if (e.status === 403) throw new ImmichError('forbidden', 'Klucz dostępu nie pozwala usuwać zdjęć.');
+        if (e.status === 400) throw new ImmichError('server', 'Immich odmówił. Możliwe, że któregoś z tych zdjęć już tam nie ma albo należy do kogoś innego.');
+        throw e;
+      }
+      done.push(...part);
+    }
+    return { done };
   }
   // Ścieżki plików na serwerze: nazwa folderu bywa jedyną wskazówką, gdzie zrobiono zdjęcie.
   async paths(onPage) {

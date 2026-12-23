@@ -35,11 +35,11 @@ function build(media, now) {
 }
 
 async function createMock({ media, now = Date.now(), old = false }) {
-  const assets = build(media, now), byId = new Map(assets.flatMap((a) => [[a.id, a], ...(a.motion ? [[a.motion.id, a.motion]] : [])])), sizes = new Map(), keys = new Set(['test-key']), log = [];
+  const assets = build(media, now), byId = new Map(assets.flatMap((a) => [[a.id, a], ...(a.motion ? [[a.motion.id, a.motion]] : [])])), sizes = new Map(), keys = new Map([['test-key', ['all']], ['stary', ['asset.read', 'asset.view', 'asset.download']]]), bin = [], log = [];
   for (const f of new Set(assets.map((a) => a.file).filter(Boolean))) { const m = await sharp(f).metadata().catch(() => ({ width: 3, height: 2 })); sizes.set(f, m.width / m.height); }
   const month = (a) => new Date(a.t).toISOString().slice(0, 7) + '-01';
   const cache = new Map();
-  const state = { down: false };
+  const state = { down: false, trash: true };
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x'), p = u.pathname.replace(/^\/api/, '');
     const json = (c, o) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
@@ -48,11 +48,23 @@ async function createMock({ media, now = Date.now(), old = false }) {
     if (state.down) { req.socket.destroy(); return; }
     if (p === '/server/ping') return json(200, { res: 'pong' });
     if (p === '/auth/login') { const b = JSON.parse(body); return b.password === 'haslo' ? json(201, { accessToken: 'tok' }) : json(401, { message: 'Incorrect email or password' }); }
-    if (p === '/api-keys' && req.method === 'POST') { if (req.headers.authorization !== 'Bearer tok') return json(401, {}); keys.add('nowy'); return json(201, { secret: 'nowy', permissions: JSON.parse(body).permissions }); }
+    if (p === '/api-keys' && req.method === 'POST') { if (req.headers.authorization !== 'Bearer tok') return json(401, {}); keys.set('nowy', JSON.parse(body).permissions); return json(201, { secret: 'nowy', permissions: JSON.parse(body).permissions }); }
     if (p === '/auth/logout') return json(200, { successful: true });
     if (!keys.has(req.headers['x-api-key'])) return json(401, { message: 'Invalid API key' });
     if (p === '/search/metadata' && req.method === 'POST') { const { page, size } = JSON.parse(body), l = assets.slice((page - 1) * size, page * size); return json(200, { assets: { items: l.map((a) => ({ id: a.id, originalPath: `/data/${a.dir || 'Camera'}/${path.basename(a.file || a.video)}` })), nextPage: page * size < assets.length ? String(page + 1) : null } }); }
-    if (req.method !== 'GET') return json(405, {}); // galeria ma tylko czytać
+    if (p === '/server/features') return json(200, { trash: state.trash });
+    if (p === '/server/config') return json(200, { trashDays: 30 });
+    const move = p === '/assets' && req.method === 'DELETE' ? [assets, bin] : p === '/trash/restore/assets' && req.method === 'POST' ? [bin, assets] : null;
+    if (move) {
+      if (!keys.get(req.headers['x-api-key']).some((x) => ['all', 'asset.delete'].includes(x))) return json(403, { message: 'Missing required permission: asset.delete' });
+      const b = JSON.parse(body), [from, to] = move;
+      if (b.force) return json(500, { message: 'galeria nigdy nie kasuje na stałe' });
+      if (!b.ids.every((id) => from.some((a) => a.id === id))) return json(400, { message: 'Not found or no asset.delete access' });
+      for (const id of b.ids) to.push(...from.splice(from.findIndex((a) => a.id === id), 1));
+      to.sort((x, y) => y.t - x.t);
+      res.writeHead(204); return res.end();
+    }
+    if (req.method !== 'GET') return json(405, {}); // poza koszem galeria ma tylko czytać
     if (p === '/timeline/buckets') { const m = new Map(); for (const a of assets) m.set(month(a), (m.get(month(a)) || 0) + 1); return json(200, [...m].map(([timeBucket, count]) => ({ timeBucket, count }))); }
     if (p === '/timeline/bucket') {
       const l = assets.filter((a) => month(a) === u.searchParams.get('timeBucket')), col = (f) => l.map(f);
@@ -75,7 +87,7 @@ async function createMock({ media, now = Date.now(), old = false }) {
     fs.createReadStream(file, { start: from, end: to }).pipe(res);
   });
   await new Promise((r) => server.listen(Number(process.env.PORT) || 0, '127.0.0.1', r));
-  return { url: 'http://127.0.0.1:' + server.address().port, assets, state, log, close: () => server.close() };
+  return { url: 'http://127.0.0.1:' + server.address().port, assets, bin, state, log, close: () => server.close() };
 }
 module.exports = { createMock };
 if (require.main === module) createMock({ media: process.env.MEDIA, old: !!process.env.OLD }).then((m) => console.log(m.url, m.assets.length));

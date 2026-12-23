@@ -4,19 +4,20 @@ Desktopowa galeria dla Linux Mint. Łączy się z Immichem i pokazuje wszystkie 
 
 ## Instalacja
 
-Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.5.0_amd64.deb` albo w folderze, w którym leży:
+Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.6.0_amd64.deb` albo w folderze, w którym leży:
 
 ```
-sudo apt install ./galeria-plus-plus_0.5.0_amd64.deb
+sudo apt install ./galeria-plus-plus_0.6.0_amd64.deb
 ```
 
 Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (samo IP wystarczy, port 2283 dopisze się sam), e-mail i hasło. Dysku SMB nie trzeba podpinać, ale VPN musi działać.
 
 ## Co robi ze zdjęciami
 
-- W Immichu tylko czyta. Jedyny zapis to klucz API z prawem do odczytu, tworzony przy logowaniu. Hasło nie jest zapisywane.
+- W Immichu zmienia tylko jedno: „Usuń” (albo klawisz Delete) przenosi zdjęcia do kosza Immicha, po pytaniu i z przyciskiem „Cofnij”. Później przywrócisz je w koszu w Immichu, dopóki ich sam nie usunie (zwykle po 30 dniach). Gdy kosz w Immichu jest wyłączony, galeria niczego nie usuwa. Klucz API tworzy przy logowaniu, a hasła nie zapisuje.
+- Startuje na pełnym ekranie. F11 albo przycisk w rogu z niego wychodzi, a w Ustawieniach można to wyłączyć.
 - Twarze rozpoznaje na tym komputerze, na podglądach, które Immich już ma. Raspberry Pi tylko wysyła pliki. Uczenie maszynowe w Immichu może być wyłączone.
-- Album dostaje osoba, która jest na co najmniej 20 zdjęciach z trzech różnych miesięcy. Próg zmienisz na dole strony „Osoby”.
+- Album dostaje osoba, która jest na co najmniej 20 zdjęciach z trzech różnych miesięcy. Próg zmienisz na dole strony „Osoby”. Krzyżyk na osobie albo „Usuń z Osób” zdejmuje ją z listy, a zdjęcia zostają. Na dole strony można ją przywrócić.
 - Wyszukiwarka rozumie daty („2 lipca”, „lipiec 2025”, „2-5 lipca”, „w zeszłym tygodniu”, „lato 2025”, „wigilia”), osoby, miejsca i to, co widać („kot”, „samochód”, „zachód słońca”). Można to łączyć: „Ola plaża lipiec”.
 - To, co widać, sprawdza na tym komputerze, na miniaturach, raz dla każdego zdjęcia. Zna około 480 haseł z odmianą. Myli się czasem, a drobnych rzeczy w tle zwykle nie zauważa. „Mniej pewne” dołącza słabsze trafienia. Z filmu widzi tylko okładkę.
 - Każda zakładka ma swoje filtry, między innymi rodzaj, rok, miejsce, osobę i to, co widać.

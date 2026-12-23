@@ -9,7 +9,7 @@ function idle(root) {
   return () => clearTimeout(t);
 }
 
-export function openViewer(items, start, { person, download, place, close }) {
+export function openViewer(items, start, { person, download, place, remove, close }) {
   let i = start, zoom = 1, seq = 0;
   const back = document.activeElement;
   // Live Photo: ruch z dźwiękiem po najechaniu na znaczek, kliknięciu w niego albo przytrzymaniu zdjęcia.
@@ -33,6 +33,7 @@ export function openViewer(items, start, { person, download, place, close }) {
     stage, h('div', { class: 'chrome', style: { top: 0 } }, info,
       h('button', { class: 'btn', onclick: () => place(items[i], show) }, 'Ustaw miejsce'),
       h('button', { class: 'btn', onclick: () => download([items[i].id]) }, 'Pobierz oryginał'),
+      h('button', { class: 'btn', title: 'Przenieś do kosza (Delete)', onclick: drop }, 'Usuń'),
       h('button', { class: 'btn', onclick: end }, 'Zamknij')), prev, next, chips, live);
   const stopIdle = idle(root);
 
@@ -100,6 +101,15 @@ export function openViewer(items, start, { person, download, place, close }) {
   }
   // Zdjęcie źródła zamyka strumień, a z nim proces, który zamienia film.
   const dropVideo = () => stage.querySelectorAll('video').forEach((v) => { v.pause(); v.removeAttribute('src'); v.load(); });
+  async function drop() {
+    const a = items[i];
+    if (!await remove(a) || !root.isConnected) return;
+    const k = items.indexOf(a), now = items[i];
+    items = items.filter((x) => x !== a);
+    if (!items.length) return end();
+    i = now === a ? Math.min(k, items.length - 1) : items.indexOf(now); // w międzyczasie można było przejść dalej
+    show();
+  }
   const go = (d) => { if (items[i + d]) { i += d; show(); } };
   function setZoom(z, x = innerWidth / 2, y = innerHeight / 2) {
     const img = stage.querySelector('img');
@@ -114,10 +124,10 @@ export function openViewer(items, start, { person, download, place, close }) {
   window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release);
   function onKey(e) {
     if (document.querySelector('dialog[open]')) return;
-    if (e.key === 'Escape') end(); else if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else return;
+    if (e.key === 'Escape') end(); else if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Delete') drop(); else return;
     e.preventDefault(); e.stopPropagation();
   }
-  function end() { document.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', release); dropClip(); dropVideo(); seq++; stopIdle(); root.remove(); close?.(i); if (document.activeElement === document.body) back?.focus?.({ preventScroll: true }); }
+  function end() { document.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', release); dropClip(); dropVideo(); seq++; stopIdle(); root.remove(); close?.(items[i]); if (document.activeElement === document.body) back?.focus?.({ preventScroll: true }); }
   document.addEventListener('keydown', onKey, true);
   document.body.append(root); root.focus(); show();
 }

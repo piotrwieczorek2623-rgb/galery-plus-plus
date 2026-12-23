@@ -166,7 +166,7 @@ class FaceDb {
   // Porządki: łączy rozbite grupy i przygarnia pojedyncze twarze.
   regroup() {
     return this.tx(() => {
-      const named = new Set(this.q("SELECT id FROM persons WHERE name<>'' OR grp<>''").all().map((r) => r.id));
+      const named = new Set(this.q("SELECT id FROM persons WHERE name<>'' OR grp<>'' OR show='gone'").all().map((r) => r.id));
       let list = [...this.cent].sort((a, b) => b[1].n - a[1].n).map(([id]) => id);
       for (let i = 0; i < list.length; i++) {
         const a = list[i], pa = this.cent.get(a);
@@ -220,7 +220,8 @@ class FaceDb {
   similar(id) {
     const me = this.cent.get(id);
     if (!me) return [];
-    return [...this.cent].filter(([o, p]) => o !== id && p.n >= 3 && !this.areDifferent(id, o))
+    const gone = new Set(this.q("SELECT id FROM persons WHERE show='gone'").all().map((r) => r.id)); // usunięci z Osób
+    return [...this.cent].filter(([o, p]) => o !== id && !gone.has(o) && p.n >= 3 && !this.areDifferent(id, o))
       .map(([o, p]) => ({ id: o, sim: dot(this.center(me), this.center(p)) })).filter((x) => x.sim >= SUGGEST && this.together(id, x.id) < 3)
       .sort((a, b) => b.sim - a.sim).slice(0, 3);
   }

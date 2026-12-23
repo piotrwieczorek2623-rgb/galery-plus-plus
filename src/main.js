@@ -42,7 +42,7 @@ async function packKey(key) {
 }
 const publicState = () => ({
   connected: !!client, url: config.url || '', paused: !!config.paused, minPhotos: config.minPhotos ?? 20,
-  size: config.size || 150, music: config.music ? path.basename(config.music) : '',
+  size: config.size || 150, fullscreen: config.fullscreen !== false, isFull: !!win?.isFullScreen(), music: config.music ? path.basename(config.music) : '',
 });
 const need = () => { if (!client) throw new ImmichError('auth', 'Najpierw połącz się z Immichem.'); return client; };
 const checkId = (id) => { if (!UUID.test(id)) throw new Error('Niepoprawny identyfikator.'); return id; };
@@ -142,9 +142,19 @@ async function serve(request) {
 }
 
 /* ---------- biblioteka ---------- */
-let syncing = null;
+// Usunięte i przywrócone w galerii. Wczytywanie, które zaczęło się wcześniej, jeszcze o tym nie wie.
+let syncing = null, settling;
+const removed = new Map(), restored = new Map(); // id -> { a, at }
+const newest = (l) => l.sort((x, y) => y.t - x.t);
+function reconcile(items, since) {
+  const late = (m) => [...m].filter(([, x]) => x.at >= since), out = new Set(late(removed).map(([id]) => id));
+  let l = out.size ? items.filter((a) => !out.has(a.id)) : items;
+  const back = late(restored);
+  if (back.length) { const have = new Set(l.map((a) => a.id)); l = newest([...l, ...back.filter(([id]) => !have.has(id)).map(([, x]) => x.a)]); }
+  return l;
+}
 async function syncLibrary() {
-  const c = need();
+  const c = need(), since = Date.now();
   const buckets = await c.buckets();
   const total = buckets.reduce((s, b) => s + b.count, 0);
   const ready = new Array(buckets.length);
@@ -156,12 +166,27 @@ async function syncLibrary() {
     if (items.length || first) win?.webContents.send('libraryPart', { items, first, total });
   };
   await pool(buckets, 4, async (b, i) => { ready[i] = await c.bucket(b.timeBucket); flush(); });
-  const items = ready.flat();
+  const items = reconcile(ready.flat(), since);
   if (c === client) {
     await store.write('library', items);
     faces.call('library', items.map((a) => [a.id, a.t])).catch(console.error);
   }
   return items;
+}
+
+// Twarze i miniatury usuniętych zdjęć znikają dopiero, gdy minie czas na „Cofnij”.
+function settle() {
+  clearTimeout(settling);
+  settling = setTimeout(async () => {
+    try {
+      const lib = store.read('library', []);
+      if (!client || syncing) { if (client) settle(); return; }
+      await faces.call('library', lib.map((a) => [a.id, a.t]));
+      const have = new Set(lib.map((a) => a.id));
+      for (const [id, { a }] of removed) if (!have.has(id)) for (const [kind, x] of [['thumb', id], ['anim', id], ['photo', id], ['motion', a?.m]]) if (x) await fsp.rm(thumbs.file(kind, x), { force: true });
+      win?.webContents.send('peopleChanged');
+    } catch (e) { console.error(e); }
+  }, 20000);
 }
 
 /* ---------- twarze: osobny proces ---------- */
@@ -209,6 +234,7 @@ function freePath(dir, name, ext) {
 const produced = new Set();
 
 async function forget() { // wszystko, co pochodzi z poprzedniego serwera
+  clearTimeout(settling); removed.clear(); restored.clear();
   probes.clear();
   await store.remove('library');
   await store.remove('places');
@@ -238,6 +264,28 @@ const handlers = {
   },
   cached: () => store.read('library', null),
   sync: () => (syncing ??= syncLibrary().finally(() => { syncing = null; })),
+  trashInfo: () => need().trashInfo(),
+  async trash(ids) {
+    const r = await need().trash(ids.map(checkId)), gone = new Set(r.done), at = Date.now();
+    await store.queue.catch(() => {});
+    const lib = store.read('library', []);
+    const known = new Map(lib.map((a) => [a.id, a]));
+    for (const id of gone) { removed.set(id, { a: known.get(id), at }); restored.delete(id); }
+    await store.write('library', lib.filter((a) => !gone.has(a.id)));
+    settle();
+    return r;
+  },
+  async restore(ids) {
+    const r = await need().restore(ids.map(checkId)), at = Date.now(), back = [];
+    for (const id of r.done) { const x = removed.get(id); if (x?.a) { back.push(x.a); removed.delete(id); restored.set(id, { a: x.a, at }); } }
+    await store.queue.catch(() => {});
+    const lib = store.read('library', []), have = new Set(lib.map((a) => a.id));
+    await store.write('library', newest([...lib, ...back.filter((a) => !have.has(a.id))]));
+    settle();
+    return r;
+  },
+  setFullScreen: (v) => { win?.setFullScreen(!!v); },
+  quit: () => { win?.close(); },
   people: () => faces.call('people'),
   // Odczyty i poprawki osób; lista poleceń jest zamknięta.
   faces(cmd, ...args) {
@@ -263,7 +311,7 @@ const handlers = {
   stopScan: () => faces.call('stopScan'),
   rejectPlace: (ids, city) => faces.call('rejectPlace', ids.map(checkId), String(city)),
   async pauseFaces(v) { config.paused = !!v; await saveConfig(); await faces.call('pause', !!v); return publicState(); },
-  async setOption(k, v) { if (['minPhotos', 'size'].includes(k)) { config[k] = Number(v); await saveConfig(); } return publicState(); },
+  async setOption(k, v) { if (['minPhotos', 'size'].includes(k)) { config[k] = Number(v); await saveConfig(); } if (k === 'fullscreen') { config.fullscreen = !!v; await saveConfig(); win?.setFullScreen(!!v); } return publicState(); },
   async pickMusic() {
     const r = await dialog.showOpenDialog(win, { title: 'Wybierz muzykę', defaultPath: app.getPath('music'), properties: ['openFile'],
       filters: [{ name: 'Muzyka', extensions: ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wav'] }] });
@@ -341,7 +389,7 @@ for (const [ch, fn] of Object.entries(handlers)) {
 function createWindow() {
   Menu.setApplicationMenu(null);
   win = new BrowserWindow({
-    width: 1360, height: 860, minWidth: 820, minHeight: 560, backgroundColor: '#131315', title: 'Galeria++', show: false,
+    width: 1360, height: 860, minWidth: 820, minHeight: 560, backgroundColor: '#131315', title: 'Galeria++', show: false, fullscreen: config.fullscreen !== false,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -349,6 +397,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.on('before-input-event', (_e, i) => { if (i.type === 'keyDown' && i.key === 'F11') win.setFullScreen(!win.isFullScreen()); });
+  for (const [ev, on] of [['enter-full-screen', true], ['leave-full-screen', false]]) win.on(ev, () => win?.webContents.send('fullscreen', on));
   win.on('closed', () => { win = null; movieAbort?.abort(); });
   win.loadURL('galeria://app/index.html');
 }

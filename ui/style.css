@@ -213,3 +213,14 @@ dialog.studio { width: min(1080px, 94vw); height: min(760px, 92vh); padding: 0; 
 .full .stage > .vbar { align-self: end; width: 100vw; height: auto; padding: 14px 18px; display: flex; gap: 12px; align-items: center; z-index: 2; background: linear-gradient(transparent, rgba(0,0,0,.7)); transition: opacity .25s; }
 .vbar input { flex: 1; } .vbar span { font-variant-numeric: tabular-nums; }
 .full.idle .vbar { opacity: 0; }
+
+/* przyciski okna (tylko na pełnym ekranie) i usuwanie osoby */
+.win { display: none; gap: 6px; }
+.fs .win { display: flex; }
+.win .btn { padding: 8px 11px; line-height: 1.2; }
+.login { position: relative; }
+.login .win { position: absolute; top: 16px; right: 24px; }
+.ptile { position: relative; justify-self: center; }
+.ptile .drop { position: absolute; top: 0; right: 0; width: 28px; height: 28px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); font-size: 12px; opacity: 0; transition: opacity .15s; }
+.ptile:hover .drop, .ptile:focus-within .drop { opacity: 1; }
+.ptile .drop:hover { border-color: var(--dim); }

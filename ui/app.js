@@ -7,7 +7,7 @@ import { parseDates, Things, understand } from './search.js';
 import * as F from './filters.js';
 import { placeDialog, scanView, hintBox, progress as scanProgress } from './places.js';
 
-const S = { state: null, assets: [], byId: new Map(), people: [], main: [], rest: [], memories: [], personal: [], view: ['library'], places: {}, scan: null, hints: [], filters: {}, sets: new Map(), things: null, look: null, offline: false, faces: null, syncing: null };
+const S = { state: null, assets: [], byId: new Map(), people: [], gone: [], main: [], rest: [], memories: [], personal: [], view: ['library'], places: {}, scan: null, hints: [], filters: {}, sets: new Map(), things: null, look: null, offline: false, faces: null, syncing: null };
 const root = document.getElementById('app');
 let ui = null, grid = null;
 
@@ -20,8 +20,9 @@ async function savePlaces(list) { // [[id, {c, k} | null]]
 }
 const setAssets = (l) => { S.assets = withPlaces(l); S.byId = new Map(l.map((a) => [a.id, a])); S.memStale = true; };
 const pickIds = (ids) => ids.map((i) => S.byId.get(i)).filter(Boolean).sort((a, b) => b.t - a.t);
-const setPeople = (l) => { S.people = l; Object.assign(S, L.splitPeople(l, S.state.minPhotos)); S.personalStale = true; };
-const personById = (id) => S.people.find((p) => p.id === id);
+// Usunięci z Osób (show: gone) nie biorą udziału w niczym poza listą na dole zakładki, z której można ich przywrócić.
+const setPeople = (l) => { S.gone = l.filter((p) => p.show === 'gone'); S.people = l.filter((p) => p.show !== 'gone'); Object.assign(S, L.splitPeople(S.people, S.state.minPhotos)); S.personalStale = true; };
+const personById = (id) => S.people.find((p) => p.id === id) || S.gone.find((p) => p.id === id);
 
 /* ---------- logowanie ---------- */
 function login(msg = '') {
@@ -33,22 +34,25 @@ function login(msg = '') {
   const err = h('p', { class: 'err', role: 'alert' }, msg), go = h('button', { class: 'btn main' }, 'Połącz');
   const a = [h('label', { class: 'f' }, 'E-mail w Immichu', mail), h('label', { class: 'f' }, 'Hasło', pass)], b = h('label', { class: 'f', hidden: true }, 'Klucz API', key);
   const swap = h('button', { type: 'button', class: 'link', onclick: () => { byKey = !byKey; a.forEach((x) => { x.hidden = byKey; x.querySelector('input').required = !byKey; }); b.hidden = !byKey; key.required = byKey; swap.textContent = byKey ? 'Zaloguj się e-mailem i hasłem' : 'Mam klucz API'; } }, 'Mam klucz API');
-  root.replaceChildren(h('div', { class: 'login' }, h('form', { onsubmit: async (e) => {
+  root.replaceChildren(h('div', { class: 'login' }, winBox(), h('form', { onsubmit: async (e) => {
     e.preventDefault(); err.textContent = ''; go.disabled = true; go.textContent = 'Łączę…';
     try {
       S.state = await api('connect', byKey ? { address: addr.value, apiKey: key.value } : { address: addr.value, email: mail.value, password: pass.value });
       S.places = await api('places'); setAssets([]); setPeople([]); start();
     } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = 'Połącz'; }
-  } }, h('div', {}, h('h1', {}, 'Galeria++'), h('p', { class: 'dim' }, 'Połącz się ze swoim Immichem. Hasła nie zapisuję, a w Immichu niczego nie zmieniam ani nie usuwam.')),
+  } }, h('div', {}, h('h1', {}, 'Galeria++'), h('p', { class: 'dim' }, 'Połącz się ze swoim Immichem. Hasła nie zapisuję, a w Immichu niczego nie zmieniam. Do kosza trafia tylko to, co usuniesz.')),
     h('label', { class: 'f' }, 'Adres serwera', addr), a, b, err, h('div', { class: 'row' }, go, swap))));
 }
 
 /* ---------- szkielet ---------- */
+// Pełny ekran nie ma paska okna, więc przyciski do niego są w apce.
+const winBox = () => h('div', { class: 'win' }, h('button', { class: 'btn', title: 'Wyjdź z pełnego ekranu (F11)', 'aria-label': 'Wyjdź z pełnego ekranu', onclick: () => api('setFullScreen', false).catch(fail) }, '❐'), h('button', { class: 'btn', title: 'Zamknij galerię', 'aria-label': 'Zamknij galerię', onclick: () => api('quit').catch(fail) }, '✕'));
+const fullscreen = (on) => document.body.classList.toggle('fs', on);
 const NAV = [['library', 'Biblioteka'], ['memories', 'Wspomnienia'], ['people', 'Osoby'], ['places', 'Miejsca'], ['favorites', 'Ulubione'], ['videos', 'Filmy'], ['live', 'Live Photos']];
 function shell() {
   ui = { back: h('button', { class: 'btn back', hidden: true, onclick: () => goBack() }), nav: h('nav'), foot: h('div', { class: 'foot' }), title: h('h1'), sub: h('span', { class: 'dim' }), tools: h('div', { class: 'row' }), banner: h('div', { class: 'banner', hidden: true }), filters: h('div', { class: 'filters', hidden: true }), view: h('div', { class: 'view' }) };
   ui.search = h('input', { class: 'field', type: 'search', placeholder: 'Kot, plaża, 2 lipca, Kraków…', 'aria-label': 'Szukaj', oninput: () => { clearTimeout(ui.st); ui.st = setTimeout(() => { const q = ui.search.value.trim(); if (q) open('search', q); else if (S.view[0] === 'search') open('library'); }, 250); } });
-  ui.main = h('main', { class: 'main' }, h('header', { class: 'top' }, ui.back, h('div', { class: 'grow' }, ui.title, ui.sub), ui.tools, ui.search), ui.banner, ui.filters, ui.view);
+  ui.main = h('main', { class: 'main' }, h('header', { class: 'top' }, ui.back, h('div', { class: 'grow' }, ui.title, ui.sub), ui.tools, ui.search, winBox()), ui.banner, ui.filters, ui.view);
   root.replaceChildren(h('div', { class: 'shell' }, h('aside', { class: 'side' }, h('div', { class: 'brand' }, 'Galeria++'), ui.nav, ui.foot), ui.main));
 }
 const PARENT = { person: ['people', 'Osoby'], place: ['places', 'Miejsca'], scan: ['places', 'Miejsca'], items: ['memories', 'Wspomnienia'] };
@@ -118,7 +122,7 @@ function showGrid(items, title, { sub = '', before, extra = [], empty, memory, t
     const chron = [...sel].reverse();
     bar = h('div', { class: 'actions' }, h('span', {}, 'Zaznaczono: ' + sel.length),
       h('button', { class: 'btn main', onclick: () => openStudio(chron, memory?.title || '') }, 'Kolaż'), h('button', { class: 'btn main', onclick: () => openMovieDialog(chron, memory?.title || '', '', S.state) }, 'Film'),
-      h('button', { class: 'btn', onclick: () => setPlace(sel, () => { grid.clear(); render(); }) }, 'Ustaw miejsce'), h('button', { class: 'btn', onclick: () => download(sel.map((a) => a.id)) }, 'Pobierz'), extra.map(([l, fn]) => h('button', { class: 'btn', onclick: () => fn(sel) }, l)),
+      h('button', { class: 'btn', onclick: () => setPlace(sel, () => { grid.clear(); render(); }) }, 'Ustaw miejsce'), h('button', { class: 'btn', onclick: () => download(sel.map((a) => a.id)) }, 'Pobierz'), h('button', { class: 'btn', title: 'Przenieś do kosza (Delete)', onclick: () => trash(sel) }, 'Usuń'), extra.map(([l, fn]) => h('button', { class: 'btn', onclick: () => fn(sel) }, l)),
       h('button', { class: 'btn', onclick: () => grid.clear() }, 'Anuluj'));
     grid.el.append(bar);
   } });
@@ -128,8 +132,58 @@ function showGrid(items, title, { sub = '', before, extra = [], empty, memory, t
 }
 const count = (l) => L.plural(l.length, 'element', 'elementy', 'elementów');
 function view(items, i) {
-  const g = grid;
-  openViewer(items, i, { download, place: (a, done) => setPlace([a], () => { done(); chrome(); }), person: { chip: (f) => { const p = personById(f.person); return p && S.main.includes(p) ? p : null; }, open: (id) => open('person', id) }, close: (j) => { if (g && g === grid && g.items === items && j !== i) g.scrollTo(j, true); } });
+  const first = items[i];
+  openViewer(items, i, { download, remove: (a) => trash([a]), place: (a, done) => setPlace([a], () => { done(); chrome(); }), person: { chip: (f) => { const p = personById(f.person); return p && S.main.includes(p) ? p : null; }, open: (id) => open('person', id) }, close: (a) => { const j = grid && a && a !== first ? grid.items.findIndex((x) => x.id === a.id) : -1; if (j >= 0) grid.scrollTo(j, true); } });
+}
+// Usuwanie: zawsze do kosza Immicha, po pytaniu i z możliwością cofnięcia.
+let trashing = false;
+async function trash(items) {
+  if (trashing || !items.length) return false;
+  trashing = true;
+  try {
+    const t = await api('trashInfo');
+    if (!t.on) { await confirmBox('Kosz w Immichu jest wyłączony, więc usunięte zdjęcia zniknęłyby od razu na dobre. Dlatego nic nie usuwam. Włącz kosz w Immichu: Administracja, Ustawienia, Kosz.', 'Rozumiem', null); return false; }
+    const one = items.length === 1, what = one ? (items[0].v ? 'ten film' : 'to zdjęcie') : count(items);
+    if (!await confirmBox(`Przenieść ${what} do kosza Immicha? ${one ? 'Zniknie' : 'Znikną'} też w Immichu na telefonie i w przeglądarce. ${t.days ? `Po ${L.plural(t.days, 'dniu', 'dniach', 'dniach')} Immich usunie ${one ? 'plik' : 'pliki'} z dysku na dobre.` : ''}`, 'Usuń')) return false;
+    const ids = items.map((a) => a.id);
+    let r;
+    try { r = await api('trash', ids); } catch (e) {
+      if (e.code !== 'forbidden') throw e;
+      if (!await allowDelete()) return false;
+      r = await api('trash', ids);
+    }
+    const gone = new Set(r.done), kept = items.filter((a) => gone.has(a.id));
+    part = part.filter((a) => !gone.has(a.id));
+    grid?.clear();
+    setAssets(S.assets.filter((a) => !gone.has(a.id))); S.personalStale = true; redraw();
+    toast(`W koszu: ${count(kept)}.${r.error ? ` Reszty nie udało się usunąć: ${r.error}` : ''}`, { time: 12000, actions: [['Cofnij', async (x) => {
+      x.close();
+      try {
+        const b = new Set((await api('restore', r.done)).done), have = new Set(S.assets.map((a) => a.id));
+        setAssets([...S.assets, ...kept.filter((a) => b.has(a.id) && !have.has(a.id))].sort((a, c) => c.t - a.t)); S.personalStale = true; redraw();
+        toast(`Przywrócone: ${count([...b])}.`);
+      } catch (e) { fail(e); }
+    }]] });
+    return true;
+  } catch (e) {
+    fail(e.code === 'forbidden' ? new Error('Immich dalej nie pozwala usuwać. Utwórz w Immichu klucz API ze wszystkimi uprawnieniami i podaj go tutaj.') : e);
+    return false;
+  } finally { trashing = false; }
+}
+// Klucz z wersji 0.5.0 i starszych pozwalał tylko czytać, więc przy pierwszym usuwaniu trzeba zalogować się jeszcze raz.
+function allowDelete() {
+  return new Promise((ok) => {
+    let done = false;
+    const mail = h('input', { class: 'field', type: 'email', autocomplete: 'username' }), pass = h('input', { class: 'field', type: 'password' }), key = h('input', { class: 'field', type: 'password' });
+    const err = h('p', { class: 'err', role: 'alert' }), go = h('button', { class: 'btn main' }, 'Pozwól usuwać');
+    const d = dialog('', h('form', { class: 'stack', onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = ''; go.disabled = true;
+      try { S.state = await api('connect', key.value ? { address: S.state.url, apiKey: key.value } : { address: S.state.url, email: mail.value, password: pass.value }); done = true; d.close(); } catch (x) { err.textContent = x.message; go.disabled = false; }
+    } }, h('h2', {}, 'Pozwolenie na usuwanie'), h('p', {}, 'Do tej pory galeria mogła tylko oglądać zdjęcia. Zaloguj się do Immicha jeszcze raz, a dostanie też prawo do przenoszenia ich do kosza. Hasła nie zapisuję.'),
+      h('label', { class: 'f' }, 'E-mail w Immichu', mail), h('label', { class: 'f' }, 'Hasło', pass), h('label', { class: 'f' }, 'Albo klucz API z prawem asset.delete', key), err,
+      h('div', { class: 'end' }, h('button', { type: 'button', class: 'btn', onclick: () => d.close() }, 'Anuluj'), go)));
+    d.addEventListener('close', () => ok(done));
+  });
 }
 const setPlace = (items, done) => placeDialog(items, S.assets, async (list) => { await savePlaces(list); done?.(); });
 async function download(ids) {
@@ -147,7 +201,7 @@ function render() {
   if (k === 'favorites') { const l = A.filter((a) => a.f); return showGrid(l, 'Ulubione', { sub: count(l), empty: 'Zdjęcia oznaczone serduszkiem w Immichu pokażą się tutaj.' }); }
   if (k === 'videos') { const l = A.filter((a) => a.v); return showGrid(l, 'Filmy', { sub: count(l), empty: 'W bibliotece nie ma filmów.' }); }
   if (k === 'live') { const l = A.filter((a) => a.m); return showGrid(l, 'Live Photos', { sub: count(l), empty: S.syncing ? 'Wczytuję zdjęcia…' : 'Nie ma tu jeszcze Live Photos. Immich rozpoznaje je, gdy ma oba pliki: zdjęcie i jego krótki film MOV.' }); }
-  if (k === 'items') return showGrid([...arg.all].reverse(), arg.title, { sub: `${arg.sub} · ${count(arg.all)}`, memory: arg });
+  if (k === 'items') { const l = pickIds(arg.all.map((a) => a.id)); if (!l.length) return open('memories'); return showGrid(l, arg.title, { sub: `${arg.sub} · ${count(l)}`, memory: { ...arg, items: arg.items.filter((a) => S.byId.has(a.id)) } }); }
   if (k === 'places') return places();
   if (k === 'scan') return scan();
   if (k === 'place') { const l = A.filter((a) => a.c === arg); if (!l.length) return open('places'); const title = L.cityPl(arg, l[0].k); return showGrid(l, title, { sub: count(l), memory: l.length > 5 ? mem(title, l) : null }); }
@@ -218,7 +272,24 @@ const card = (a, title, sub, onclick, cls = 'card') => h('button', { class: cls,
 
 /* ---------- osoby ---------- */
 const GROUPS = ['Ja', 'Partner', 'Rodzina', 'Znajomi', 'Inni'];
-const personTile = (p) => h('button', { class: 'person', onclick: () => open('person', p.id) }, h('img', { src: face(p.face), alt: '', loading: 'lazy' }), h('span', {}, L.nameOf(p) || 'Dodaj imię'), h('small', {}, L.photosN(p.count)));
+const personTile = (p) => h('div', { class: 'ptile' }, personBtn(p), p.show === 'gone' ? null : h('button', { class: 'drop', title: 'Usuń z Osób', 'aria-label': `Usuń z Osób: ${L.nameOf(p) || 'osoba bez imienia'}`, onclick: () => removePerson(p) }, '✕'));
+async function removePerson(p) {
+  try {
+    await api('faces', 'set', p.id, { show: 'gone' });
+    for (const f of Object.values(S.filters)) if (f.who === p.id) delete f.who;
+    await reloadPeople();
+    if (S.view[0] === 'person') open('people'); else redraw();
+    toast(`${L.nameOf(p) || 'Osoba bez imienia'}: usunięto z Osób. Zdjęcia zostają w bibliotece.`, { time: 10000, actions: [['Cofnij', (t) => { t.close(); returnPerson(p, p.show); }]] });
+  } catch (e) { fail(e); }
+}
+async function returnPerson(p, show = 'yes') {
+  try {
+    const twice = p.group === 'Ja' && S.people.some((o) => o.group === 'Ja');
+    await api('faces', 'set', p.id, { show, ...(twice ? { group: '' } : {}) });
+    await reloadPeople(); redraw();
+  } catch (e) { fail(e); }
+}
+const personBtn = (p) => h('button', { class: 'person', onclick: () => open('person', p.id) }, h('img', { src: face(p.face), alt: '', loading: 'lazy' }), h('span', {}, L.nameOf(p) || 'Dodaj imię'), h('small', {}, L.photosN(p.count)));
 function people() {
   dropGrid();
   const kids = [], groups = [...GROUPS, ''];
@@ -230,6 +301,7 @@ function people() {
   const range = h('input', { type: 'range', min: 5, max: 200, step: 5, value: S.state.minPhotos, oninput: () => { n.textContent = range.value; }, onchange: () => { S.state.minPhotos = +range.value; api('setOption', 'minPhotos', range.value); setPeople(S.people); S.moreOpen = true; render(); } });
   if (S.people.length) kids.push(h('details', { open: !!S.moreOpen, ontoggle: (e) => { S.moreOpen = e.target.open; } }, h('summary', {}, `Pozostałe twarze (${S.rest.length})`),
     h('label', { class: 'row dim' }, 'Pokazuj osoby, które są na co najmniej', n, 'zdjęciach z trzech różnych miesięcy', range), h('div', { class: 'people' }, S.rest.slice(0, 200).map(personTile))));
+  if (S.gone.length) kids.push(h('details', { open: !!S.goneOpen, ontoggle: (e) => { S.goneOpen = e.target.open; } }, h('summary', {}, `Usunięte z Osób (${S.gone.length})`), h('p', { class: 'dim' }, 'Otwórz osobę, żeby ją przywrócić.'), h('div', { class: 'people' }, S.gone.map(personTile))));
   setView(h('div', { class: 'view' }, h('div', { class: 'scroll' }, kids.filter(Boolean))), 'Osoby', S.main.length ? 'Ludzie, którzy pojawiają się na Twoich zdjęciach najczęściej' : '', [], F.row([all.length > 1 || f.group ? F.select('Grupa', f.group, all.map((g) => [g || '-', g || 'Bez grupy']), (v) => changeFilters({ group: v })) : null], F.active(f), () => changeFilters({})));
 }
 async function reloadPeople() { setPeople(await api('people')); await Promise.all(Object.values(S.filters).filter((f) => f.who).map((f) => loadSet('p:' + f.who))); chrome(); }
@@ -254,12 +326,13 @@ async function person(id, seq) {
   const asks = similar.map((s) => personById(s.id)).filter(Boolean).slice(0, 2).map((o) => { const el = h('div', { class: 'ask' }, h('img', { src: face(p.face), alt: '' }), h('img', { src: face(o.face), alt: '' }), h('span', {}, o.name ? `Czy to też ${o.name}?` : 'Czy to ta sama osoba?', h('br'), h('small', { class: 'dim' }, L.photosN(o.count))),
     h('button', { class: 'btn', onclick: async () => { await change('notSame', id, o.id); el.remove(); } }, 'Nie'), h('button', { class: 'btn main', onclick: async () => { const keep = o.name && !p.name ? o.id : id; await change('merge', keep, keep === id ? o.id : id); open('person', keep); } }, 'Tak, połącz')); return el; });
   const before = h('div', {}, h('div', { class: 'phead' }, h('img', { class: 'avatar', src: face(p.face), alt: '' }), h('div', { class: 'row' }, name, group,
-    h('button', { class: 'btn', onclick: () => change('set', id, { show: shown ? 'no' : 'yes' }).then(() => { toast(shown ? 'Ukryte. Znajdziesz tę osobę w „Pozostałych twarzach”.' : 'Album dodany do Osób.'); open('people'); }) }, shown ? 'Ukryj osobę' : 'Pokazuj w Osobach'))), asks);
+    shown ? null : h('button', { class: 'btn', onclick: () => returnPerson(p).then(() => toast('Album dodany do Osób.')) }, p.show === 'gone' ? 'Przywróć do Osób' : 'Pokazuj w Osobach'),
+    p.show === 'gone' ? null : h('button', { class: 'btn', onclick: () => removePerson(p) }, 'Usuń z Osób'))), p.show === 'gone' ? [] : asks);
   const label = L.nameOf(p) || 'Bez imienia';
   showGrid(l, label, { sub: count(l), before, memory: l.length > 5 ? { ...mem(L.nameOf(p) || 'Najlepsze chwile', l) } : null, extra: [['To nie ta osoba', async (sel) => { await change('detach', id, sel.map((a) => a.id)); toast(`Usunięte z albumu: ${sel.length}.`); if (personById(id)) open('person', id); else open('people'); }]] });
 }
-function confirmBox(text, yes) {
-  return new Promise((ok) => { let r = false; const d = dialog('', h('div', { class: 'stack' }, h('p', {}, text), h('div', { class: 'end' }, h('button', { class: 'btn', onclick: () => d.close() }, 'Nie'), h('button', { class: 'btn main', onclick: () => { r = true; d.close(); } }, yes)))); d.addEventListener('close', () => ok(r)); });
+function confirmBox(text, yes, no = 'Nie') {
+  return new Promise((ok) => { let r = false; const d = dialog('', h('div', { class: 'stack' }, h('p', {}, text), h('div', { class: 'end' }, no && h('button', { class: 'btn', onclick: () => d.close() }, no), h('button', { class: 'btn main', onclick: () => { r = true; d.close(); } }, yes)))); d.addEventListener('close', () => ok(r)); });
 }
 
 /* ---------- wspomnienia ---------- */
@@ -299,6 +372,7 @@ async function settings() {
   const d = dialog('', h('div', { class: 'stack' }, h('h2', {}, 'Ustawienia'),
     h('p', {}, 'Serwer: ', S.state.url),
     h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Miniatury na dysku: ', size), h('button', { class: 'btn', onclick: () => api('clearCache').then(() => { size.textContent = '0 MB'; }, fail) }, 'Wyczyść')),
+    h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: S.state.fullscreen, onchange: (e) => api('setOption', 'fullscreen', e.target.checked).then((s) => { S.state = s; }, fail) }), 'Uruchamiaj na pełnym ekranie (F11 przełącza)'),
     h('button', { class: 'btn', onclick: async () => { d.close(); if (await confirmBox('Rozłączyć z Immichem? Zniknie też to, co galeria wie o osobach: imiona, grupy, rozpoznane twarze, miejsca ustawione w apce i to, co rozpoznała na zdjęciach. Zdjęcia w Immichu zostają.', 'Rozłącz')) { try { S.state = await api('disconnect'); S.places = {}; S.scan = null; S.view = ['library']; S.faces = null; S.look = null; S.filters = {}; S.sets.clear(); login(); } catch (e) { fail(e); } } } }, 'Rozłącz z Immichem'),
     h('div', { class: 'end' }, h('button', { class: 'btn main', onclick: () => d.close() }, 'Gotowe'))));
   api('cacheInfo').then((b) => { size.textContent = (b / 1e6).toFixed(0) + ' MB'; }, () => {});
@@ -331,9 +405,14 @@ function refresh() {
   chrome();
   const busy = grid?.selected.size || document.querySelector('.full, dialog[open]') || ['INPUT', 'SELECT'].includes(document.activeElement?.tagName) && document.activeElement !== ui?.search;
   if (busy) { clearTimeout(S.later); S.later = setTimeout(refresh, 3000); return; }
-  const g = grid, anchor = g?.items[g.topItem() ?? -1]?.id, top = ui?.view.querySelector('.scroll')?.scrollTop, v = S.view[0];
+  redraw();
+}
+// Rysuje widok od nowa i zostaje w tym samym miejscu listy.
+function redraw() {
+  chrome();
+  const g = grid, at = g?.topItem(), anchor = at == null ? null : g.items[at]?.t, top = ui?.view.querySelector('.scroll')?.scrollTop, v = S.view[0];
   Promise.resolve(render()).then(() => {
-    if (anchor && grid && grid !== g) { const i = grid.items.findIndex((a) => a.id === anchor); if (i > 0) grid.scrollTo(i); }
+    if (anchor && grid && grid !== g) { const i = grid.items.findIndex((a) => a.t <= anchor); if (i > 0) grid.scrollTo(i); }
     else if (top && S.view[0] === v && !grid) { const s = ui.view.querySelector('.scroll'); if (s) s.scrollTop = top; }
   });
 }
@@ -353,11 +432,13 @@ window.api.on('thingsProgress', async (p) => {
 });
 window.api.on('peopleChanged', async () => { try { await reloadPeople(); if (['people', 'memories'].includes(S.view[0])) refresh(); } catch (e) { console.error(e); } });
 window.api.on('placesProgress', (p) => { if (S.scan?.state === 'working') { Object.assign(S.scan, p); scanProgress(S.scan); } });
+window.api.on('fullscreen', fullscreen);
 window.api.on('movieProgress', (p) => movie.progress?.(p));
 window.api.on('downloadProgress', (p) => dl(p));
 document.addEventListener('keydown', (e) => {
   if (document.querySelector('.full, dialog[open]') || !ui) return;
   if (e.key === 'Escape' && grid?.selected.size) grid.clear();
+  else if (e.key === 'Delete' && grid && !['INPUT', 'SELECT'].includes(e.target.tagName)) { const c = e.target.closest?.('.cell'); trash(grid.selected.size ? grid.items.filter((a) => grid.selected.has(a.id)) : c ? [grid.items[c.i]] : []); }
   else if (PARENT[S.view[0]] && ((e.key === 'Escape' && !['INPUT', 'SELECT'].includes(e.target.tagName)) || (e.altKey && e.key === 'ArrowLeft'))) { e.preventDefault(); goBack(); }
   else if (e.ctrlKey && e.key === 'f') { e.preventDefault(); ui.search.focus(); ui.search.select(); }
   else if (e.ctrlKey && e.key === 'a' && grid && e.target.tagName !== 'INPUT') { e.preventDefault(); grid.items.forEach((a) => grid.selected.add(a.id)); grid.mark(); }
@@ -369,7 +450,7 @@ async function start() {
 }
 (async () => {
   L.setCities(await (await fetch('/vendor/cities.txt')).text());
-  S.state = await api('state');
+  S.state = await api('state'); fullscreen(S.state.isFull);
   api('words').then((w) => { S.things = new Things(w); if (ui && !document.querySelector('.full, dialog[open]')) refresh(); }, console.error);
   if (!S.state.connected) return login();
   S.places = await api('places');
