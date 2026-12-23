@@ -9,7 +9,7 @@ function idle(root) {
   return () => clearTimeout(t);
 }
 
-export function openViewer(items, start, { person, download, place, remove, close }) {
+export function openViewer(items, start, { person, copy, folder, place, remove, close }) {
   let i = start, zoom = 1, seq = 0;
   const back = document.activeElement;
   // Live Photo: ruch z dźwiękiem po najechaniu na znaczek, kliknięciu w niego albo przytrzymaniu zdjęcia.
@@ -32,7 +32,8 @@ export function openViewer(items, start, { person, download, place, remove, clos
   const root = h('div', { class: 'full', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Podgląd', tabIndex: -1 },
     stage, h('div', { class: 'chrome', style: { top: 0 } }, info,
       h('button', { class: 'btn', onclick: () => place(items[i], show) }, 'Ustaw miejsce'),
-      h('button', { class: 'btn', onclick: () => download([items[i].id]) }, 'Pobierz oryginał'),
+      h('button', { class: 'btn', onclick: () => folder([items[i]]) }, 'Do folderu'),
+      h('button', { class: 'btn', title: 'Zapisz oryginał w folderze na komputerze', onclick: () => copy([items[i]]) }, 'Przekopiuj do…'),
       h('button', { class: 'btn', title: 'Przenieś do kosza (Delete)', onclick: drop }, 'Usuń'),
       h('button', { class: 'btn', onclick: end }, 'Zamknij')), prev, next, chips, live);
   const stopIdle = idle(root);
@@ -51,7 +52,7 @@ export function openViewer(items, start, { person, download, place, remove, clos
       let moving = false;
       const animate = () => { const g = new Image(); g.onload = () => { if (me === seq) { moving = true; img.src = g.src; } }; g.src = anim(a.id); };
       big.onload = () => { if (me === seq && !moving) img.src = big.src; };
-      big.onerror = () => { if (me === seq && !moving) api('info', a.id).catch(() => ({ name: '' })).then((x) => { if (me === seq && !moving) stage.append(h('p', { class: 'cant' }, `Nie da się pokazać tego pliku${x.name ? ' (' + x.name + ')' : ''}. Możesz pobrać oryginał.`)); }); };
+      big.onerror = () => { if (me === seq && !moving) api('info', a.id).catch(() => ({ name: '' })).then((x) => { if (me === seq && !moving) stage.append(h('p', { class: 'cant' }, `Nie da się pokazać tego pliku${x.name ? ' (' + x.name + ')' : ''}. Możesz przekopiować oryginał na komputer.`)); }); };
       if (a.g) animate();
       // Starszy Immich nie mówi, że to animacja, więc sprawdzamy rodzaj pliku.
       else if (!a.m) api('info', a.id).then((x) => { if (me === seq && /gif|webp/.test(x.mime)) animate(); }, () => {});
@@ -84,14 +85,14 @@ export function openViewer(items, start, { person, download, place, remove, clos
     const note = h('p', { class: 'cant' }, 'Przygotowuję film…');
     stage.replaceChildren(h('img', { src: preview(a.id), alt: '' }), note);
     let p;
-    try { p = await api('probe', a.id); } catch (e) { if (me === seq) note.textContent = e.code === 'offline' ? e.message : 'Nie udało się odczytać tego filmu. Możesz pobrać oryginał.'; return; }
+    try { p = await api('probe', a.id); } catch (e) { if (me === seq) note.textContent = e.code === 'offline' ? e.message : 'Nie udało się odczytać tego filmu. Możesz przekopiować oryginał na komputer.'; return; }
     if (me !== seq) return;
     const total = p.duration || a.d || 0;
     let base = at, drag = false;
     const time = h('span', {}), bar = h('input', { type: 'range', min: 0, max: Math.max(total, 0.1), step: 0.1, value: at, 'aria-label': 'Czas', oninput: () => { drag = true; tick(); }, onchange: () => { drag = false; seek(+bar.value); } });
     const btn = h('button', { class: 'btn', onclick: () => toggle() }, 'Pauza'), mute = h('button', { class: 'btn', onclick: () => { v.muted = !v.muted; mute.textContent = v.muted ? 'Włącz dźwięk' : 'Wycisz'; } }, 'Wycisz');
     const v = h('video', { poster: preview(a.id), autoplay: true, onclick: () => toggle(), ontimeupdate: () => tick(), onplay: () => { btn.textContent = 'Pauza'; }, onpause: () => { btn.textContent = 'Odtwarzaj'; }, onplaying: () => note.remove(),
-      onerror: () => { if (me === seq && v.getAttribute('src')) { note.textContent = 'Nie udało się odtworzyć tego filmu. Możesz pobrać oryginał.'; stage.append(note); } } });
+      onerror: () => { if (me === seq && v.getAttribute('src')) { note.textContent = 'Nie udało się odtworzyć tego filmu. Możesz przekopiować oryginał na komputer.'; stage.append(note); } } });
     const now = () => (drag ? +bar.value : Math.min(total || Infinity, base + v.currentTime));
     const tick = () => { if (!drag) bar.value = now(); time.textContent = `${fmtDur(now())} / ${fmtDur(total)}`; };
     const seek = (t) => { base = Math.min(t, Math.max(0, total - 0.3)); v.src = played(a.id, base); v.play().catch(() => {}); tick(); };

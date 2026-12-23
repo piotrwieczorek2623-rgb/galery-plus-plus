@@ -224,3 +224,12 @@ dialog.studio { width: min(1080px, 94vw); height: min(760px, 92vh); padding: 0; 
 .ptile .drop { position: absolute; top: 0; right: 0; width: 28px; height: 28px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); font-size: 12px; opacity: 0; transition: opacity .15s; }
 .ptile:hover .drop, .ptile:focus-within .drop { opacity: 1; }
 .ptile .drop:hover { border-color: var(--dim); }
+
+/* foldery i kopiowanie */
+.card.blank { border: 1px dashed var(--line); }
+.pick { display: grid; gap: 6px; max-height: 44vh; overflow: auto; }
+.pick .btn { display: flex; justify-content: space-between; gap: 16px; text-align: left; }
+.pick .btn > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.pick small { color: var(--dim); }
+.actions { flex-wrap: wrap; justify-content: center; width: max-content; max-width: calc(100% - 32px); }
+@media (max-width: 1100px) { .top:has(> .row .btn) { flex-wrap: wrap; } .top > .row:has(.btn) { order: 5; width: 100%; } .top .field { flex: 0 1 220px; } }

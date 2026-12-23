@@ -5,9 +5,10 @@ import { drawCollage, openStudio, openMovieDialog, movie, LAYOUTS } from './coll
 import * as L from './lib.js';
 import { parseDates, Things, understand } from './search.js';
 import * as F from './filters.js';
+import { newFolder, pickFolder, copyDialog } from './folders.js';
 import { placeDialog, scanView, hintBox, progress as scanProgress } from './places.js';
 
-const S = { state: null, assets: [], byId: new Map(), people: [], gone: [], main: [], rest: [], memories: [], personal: [], view: ['library'], places: {}, scan: null, hints: [], filters: {}, sets: new Map(), things: null, look: null, offline: false, faces: null, syncing: null };
+const S = { state: null, assets: [], byId: new Map(), people: [], gone: [], main: [], rest: [], memories: [], personal: [], view: ['library'], places: {}, folders: [], scan: null, hints: [], filters: {}, sets: new Map(), things: null, look: null, offline: false, faces: null, syncing: null };
 const root = document.getElementById('app');
 let ui = null, grid = null;
 
@@ -38,7 +39,7 @@ function login(msg = '') {
     e.preventDefault(); err.textContent = ''; go.disabled = true; go.textContent = 'Łączę…';
     try {
       S.state = await api('connect', byKey ? { address: addr.value, apiKey: key.value } : { address: addr.value, email: mail.value, password: pass.value });
-      S.places = await api('places'); setAssets([]); setPeople([]); start();
+      S.places = await api('places'); S.folders = await api('folders'); setAssets([]); setPeople([]); start();
     } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = 'Połącz'; }
   } }, h('div', {}, h('h1', {}, 'Galeria++'), h('p', { class: 'dim' }, 'Połącz się ze swoim Immichem. Hasła nie zapisuję, a w Immichu niczego nie zmieniam. Do kosza trafia tylko to, co usuniesz.')),
     h('label', { class: 'f' }, 'Adres serwera', addr), a, b, err, h('div', { class: 'row' }, go, swap))));
@@ -48,18 +49,18 @@ function login(msg = '') {
 // Pełny ekran nie ma paska okna, więc przyciski do niego są w apce.
 const winBox = () => h('div', { class: 'win' }, h('button', { class: 'btn', title: 'Wyjdź z pełnego ekranu (F11)', 'aria-label': 'Wyjdź z pełnego ekranu', onclick: () => api('setFullScreen', false).catch(fail) }, '❐'), h('button', { class: 'btn', title: 'Zamknij galerię', 'aria-label': 'Zamknij galerię', onclick: () => api('quit').catch(fail) }, '✕'));
 const fullscreen = (on) => document.body.classList.toggle('fs', on);
-const NAV = [['library', 'Biblioteka'], ['memories', 'Wspomnienia'], ['people', 'Osoby'], ['places', 'Miejsca'], ['favorites', 'Ulubione'], ['videos', 'Filmy'], ['live', 'Live Photos']];
+const NAV = [['library', 'Biblioteka'], ['memories', 'Wspomnienia'], ['people', 'Osoby'], ['places', 'Miejsca'], ['folders', 'Foldery'], ['favorites', 'Ulubione'], ['videos', 'Filmy'], ['live', 'Live Photos']];
 function shell() {
   ui = { back: h('button', { class: 'btn back', hidden: true, onclick: () => goBack() }), nav: h('nav'), foot: h('div', { class: 'foot' }), title: h('h1'), sub: h('span', { class: 'dim' }), tools: h('div', { class: 'row' }), banner: h('div', { class: 'banner', hidden: true }), filters: h('div', { class: 'filters', hidden: true }), view: h('div', { class: 'view' }) };
   ui.search = h('input', { class: 'field', type: 'search', placeholder: 'Kot, plaża, 2 lipca, Kraków…', 'aria-label': 'Szukaj', oninput: () => { clearTimeout(ui.st); ui.st = setTimeout(() => { const q = ui.search.value.trim(); if (q) open('search', q); else if (S.view[0] === 'search') open('library'); }, 250); } });
   ui.main = h('main', { class: 'main' }, h('header', { class: 'top' }, ui.back, h('div', { class: 'grow' }, ui.title, ui.sub), ui.tools, ui.search, winBox()), ui.banner, ui.filters, ui.view);
   root.replaceChildren(h('div', { class: 'shell' }, h('aside', { class: 'side' }, h('div', { class: 'brand' }, 'Galeria++'), ui.nav, ui.foot), ui.main));
 }
-const PARENT = { person: ['people', 'Osoby'], place: ['places', 'Miejsca'], scan: ['places', 'Miejsca'], items: ['memories', 'Wspomnienia'] };
+const PARENT = { person: ['people', 'Osoby'], place: ['places', 'Miejsca'], folder: ['folders', 'Foldery'], scan: ['places', 'Miejsca'], items: ['memories', 'Wspomnienia'] };
 const goBack = () => { const p = PARENT[S.view[0]]; if (p) open(p[0]); };
 function chrome() {
   if (!ui) return;
-  const n = { library: S.assets.length, people: S.main.length, favorites: S.assets.filter((a) => a.f).length, videos: S.assets.filter((a) => a.v).length, live: S.assets.filter((a) => a.m).length };
+  const n = { library: S.assets.length, people: S.main.length, folders: S.folders.length, favorites: S.assets.filter((a) => a.f).length, videos: S.assets.filter((a) => a.v).length, live: S.assets.filter((a) => a.m).length };
   const up = PARENT[S.view[0]], cur = up?.[0] || S.view[0];
   ui.back.hidden = !up; ui.back.textContent = up ? '‹ ' + up[1] : '';
   ui.nav.replaceChildren(...NAV.map(([k, l]) => h('button', { class: 'nav', 'aria-current': k === cur ? 'page' : null, onclick: () => { ui.search.value = ''; open(k); } }, l, n[k] ? h('span', { class: 'count' }, n[k].toLocaleString('pl-PL')) : null)));
@@ -77,7 +78,7 @@ function chrome() {
       h('div', { class: 'bar' }, h('i', { style: { width: pct + '%' } })),
       f.state === 'offline' ? null : h('button', { class: 'link', onclick: () => api('pauseFaces', f.state === 'working').then((s) => { S.state = s; }, fail) }, f.state === 'working' ? 'Wstrzymaj' : 'Wznów'));
   }
-  foot.push(h('button', { class: 'dim', onclick: settings }, 'Ustawienia'));
+  foot.push(h('button', { class: 'dim', disabled: !!S.syncing, title: 'Sprawdź, co zmieniło się w Immichu (F5)', onclick: refreshLibrary }, S.syncing ? 'Odświeżam…' : 'Odśwież'), h('button', { class: 'dim', onclick: settings }, 'Ustawienia'));
   ui.foot.replaceChildren(...foot.filter(Boolean));
   ui.banner.hidden = !S.offline;
   if (S.offline) ui.banner.replaceChildren(h('span', {}, S.assets.length ? 'Nie mam połączenia z Immichem, więc pokazuję to, co już znam. Sprawdź, czy VPN jest włączony.' : 'Nie mam połączenia z Immichem. Sprawdź, czy VPN jest włączony.'), h('button', { class: 'btn', onclick: sync }, 'Spróbuj teraz'));
@@ -120,9 +121,9 @@ function showGrid(items, title, { sub = '', before, extra = [], empty, memory, t
     bar?.remove(); bar = null;
     if (!sel.length) return;
     const chron = [...sel].reverse();
-    bar = h('div', { class: 'actions' }, h('span', {}, 'Zaznaczono: ' + sel.length),
+    bar = h('div', { class: 'actions' }, h('span', {}, 'Zaznaczono: ' + sel.length), sel.length < items.length ? h('button', { class: 'btn', title: 'Ctrl+A', onclick: () => grid.selectAll() }, `Zaznacz wszystkie (${items.length.toLocaleString('pl-PL')})`) : null,
       h('button', { class: 'btn main', onclick: () => openStudio(chron, memory?.title || '') }, 'Kolaż'), h('button', { class: 'btn main', onclick: () => openMovieDialog(chron, memory?.title || '', '', S.state) }, 'Film'),
-      h('button', { class: 'btn', onclick: () => setPlace(sel, () => { grid.clear(); render(); }) }, 'Ustaw miejsce'), h('button', { class: 'btn', onclick: () => download(sel.map((a) => a.id)) }, 'Pobierz'), h('button', { class: 'btn', title: 'Przenieś do kosza (Delete)', onclick: () => trash(sel) }, 'Usuń'), extra.map(([l, fn]) => h('button', { class: 'btn', onclick: () => fn(sel) }, l)),
+      h('button', { class: 'btn', onclick: () => setPlace(sel, () => { grid.clear(); render(); }) }, 'Ustaw miejsce'), h('button', { class: 'btn', onclick: () => toFolder(sel, () => grid.clear()) }, 'Do folderu'), h('button', { class: 'btn', title: 'Zapisz oryginały w folderze na komputerze', onclick: () => copy(sel) }, 'Przekopiuj do…'), h('button', { class: 'btn', title: 'Przenieś do kosza (Delete)', onclick: () => trash(sel) }, 'Usuń'), extra.map(([l, fn]) => h('button', { class: 'btn', onclick: () => fn(sel) }, l)),
       h('button', { class: 'btn', onclick: () => grid.clear() }, 'Anuluj'));
     grid.el.append(bar);
   } });
@@ -133,7 +134,7 @@ function showGrid(items, title, { sub = '', before, extra = [], empty, memory, t
 const count = (l) => L.plural(l.length, 'element', 'elementy', 'elementów');
 function view(items, i) {
   const first = items[i];
-  openViewer(items, i, { download, remove: (a) => trash([a]), place: (a, done) => setPlace([a], () => { done(); chrome(); }), person: { chip: (f) => { const p = personById(f.person); return p && S.main.includes(p) ? p : null; }, open: (id) => open('person', id) }, close: (a) => { const j = grid && a && a !== first ? grid.items.findIndex((x) => x.id === a.id) : -1; if (j >= 0) grid.scrollTo(j, true); } });
+  openViewer(items, i, { copy, folder: (l) => toFolder(l), remove: (a) => trash([a]), place: (a, done) => setPlace([a], () => { done(); chrome(); }), person: { chip: (f) => { const p = personById(f.person); return p && S.main.includes(p) ? p : null; }, open: (id) => open('person', id) }, close: (a) => { const j = grid && a && a !== first ? grid.items.findIndex((x) => x.id === a.id) : -1; if (j >= 0) grid.scrollTo(j, true); } });
 }
 // Usuwanie: zawsze do kosza Immicha, po pytaniu i z możliwością cofnięcia.
 let trashing = false;
@@ -186,10 +187,23 @@ function allowDelete() {
   });
 }
 const setPlace = (items, done) => placeDialog(items, S.assets, async (list) => { await savePlaces(list); done?.(); });
-async function download(ids) {
-  const t = toast('Wybierz folder…', { time: 0 });
-  dl = (p) => t.set(`Pobieram ${p.done} z ${p.total}`, { progress: p.done / p.total });
-  try { const r = await api('saveOriginals', ids).finally(() => { dl = () => {}; }); /* spóźniony postęp nie może nadpisać wyniku */ if (r) t.set(`Zapisane w ${r.dir}: ${r.n}.`, { time: 8000 }); else t.close(); } catch (e) { t.close(); fail(e); }
+// Kopiowanie oryginałów do folderu na komputerze.
+let copying = false;
+async function copy(items) {
+  if (copying) return toast('Jedno kopiowanie już trwa. Poczekaj, aż się skończy.');
+  copying = true;
+  let t;
+  try {
+    const dir = await copyDialog(count(items));
+    if (!dir) return;
+    const stop = [['Przerwij', () => api('cancelCopy').catch(fail)]], total = items.length;
+    t = toast(`Kopiuję 0 z ${total}`, { time: 0, actions: stop });
+    dl = (p) => t.set(`Kopiuję ${p.done} z ${p.total}`, { progress: p.done / p.total, actions: stop });
+    const r = await api('copyTo', items.map((a) => a.id), dir).finally(() => { dl = () => {}; }); // spóźniony postęp nie może nadpisać wyniku
+    const left = total - r.n - r.same - r.failed;
+    const text = [r.stopped, r.n ? `Przekopiowane do ${dir}: ${r.n}.` : '', r.same ? `Już tam było: ${r.same}.` : '', r.failed ? `Nie udało się: ${r.failed}.` : '', r.stopped && left ? `Zostało: ${left}.` : ''].filter(Boolean).join(' ');
+    t.set(text, { time: 12000, actions: r.n || r.same ? [['Otwórz folder', () => api('openDir', dir).catch(fail)]] : [] });
+  } catch (e) { t?.close(); fail(e); } finally { copying = false; }
 }
 let dl = () => {};
 
@@ -203,6 +217,8 @@ function render() {
   if (k === 'live') { const l = A.filter((a) => a.m); return showGrid(l, 'Live Photos', { sub: count(l), empty: S.syncing ? 'Wczytuję zdjęcia…' : 'Nie ma tu jeszcze Live Photos. Immich rozpoznaje je, gdy ma oba pliki: zdjęcie i jego krótki film MOV.' }); }
   if (k === 'items') { const l = pickIds(arg.all.map((a) => a.id)); if (!l.length) return open('memories'); return showGrid(l, arg.title, { sub: `${arg.sub} · ${count(l)}`, memory: { ...arg, items: arg.items.filter((a) => S.byId.has(a.id)) } }); }
   if (k === 'places') return places();
+  if (k === 'folders') return folders();
+  if (k === 'folder') return folder(arg);
   if (k === 'scan') return scan();
   if (k === 'place') { const l = A.filter((a) => a.c === arg); if (!l.length) return open('places'); const title = L.cityPl(arg, l[0].k); return showGrid(l, title, { sub: count(l), memory: l.length > 5 ? mem(title, l) : null }); }
   if (k === 'search') return search(arg, seq);
@@ -252,6 +268,58 @@ function places() {
     h('button', { class: 'btn main', onclick: () => { if (!busy && S.scan?.state !== 'done') startScan(); open('scan'); } }, busy ? 'Pokaż postęp' : S.scan?.state === 'done' ? 'Pokaż wyniki' : 'Skanuj miejsca'), busy || S.scan?.state === 'done' ? null : hintBox(S.hints)) : null;
   setView(h('div', { class: 'view' }, h('div', { class: 'scroll' }, intro, l.length ? h('div', { class: 'places' }, l.map(([c, x]) => card(L.best(x.slice(0, 300), 1)[0], L.cityPl(c, x[0].k), [L.countryPl(x[0].k || ''), count(x)].filter(Boolean).join(' · '), () => open('place', c)))) : h('div', { class: 'empty' }, F.active(f) ? 'Nic nie pasuje do wybranych filtrów.' : 'Żadne zdjęcie nie ma jeszcze zapisanego miejsca.'))), 'Miejsca', '', [],
     F.row([F.countries(S.assets).length > 1 || f.country ? F.select('Kraj', f.country, F.countries(S.assets), change('country')) : null, F.yearsOf(S.assets.filter((a) => a.c)).length > 1 || f.year ? F.select('Rok', f.year, F.yearsOf(S.assets.filter((a) => a.c)), change('year')) : null], F.active(f), () => changeFilters({})));
+}
+
+/* ---------- foldery ---------- */
+const folderById = (id) => S.folders.find((f) => f.id === id);
+async function saveFolders(list) { await api('setFolders', list); S.folders = list; chrome(); }
+const changeFolder = (id, patch) => saveFolders(S.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)));
+async function toFolder(items, done) {
+  const r = await pickFolder(S.folders, count(items), (f) => pickIds(f.ids).length);
+  if (!r) return;
+  try {
+    const f = r.id ? folderById(r.id) : { id: crypto.randomUUID(), name: r.name, ids: [] }, have = new Set(f.ids), add = items.map((a) => a.id).filter((id) => !have.has(id));
+    const next = { ...f, ids: [...f.ids, ...add] };
+    await saveFolders(r.id ? S.folders.map((x) => (x.id === f.id ? next : x)) : [...S.folders, next]);
+    done?.();
+    if (['folder', 'folders'].includes(S.view[0])) redraw();
+    toast(add.length ? `Dodane do folderu „${f.name}”: ${add.length}.${add.length < items.length ? ` Już tam było: ${items.length - add.length}.` : ''}` : `Wszystko już jest w folderze „${f.name}”.`, { actions: [['Otwórz', (t) => { t.close(); document.querySelector('.full') || open('folder', f.id); }]].filter(() => !document.querySelector('.full')) });
+  } catch (e) { fail(e); }
+}
+const addFolder = async () => {
+  const name = await newFolder(S.folders);
+  if (!name) return;
+  const f = { id: crypto.randomUUID(), name, ids: [] };
+  try { await saveFolders([...S.folders, f]); open('folder', f.id); } catch (e) { fail(e); }
+};
+function folders() {
+  dropGrid();
+  const l = [...S.folders].sort((a, b) => a.name.localeCompare(b.name, 'pl', { numeric: true }));
+  const tile = (f) => { const x = pickIds(f.ids); return x.length ? card(x[0], f.name, count(x), () => open('folder', f.id)) : h('button', { class: 'card blank', onclick: () => open('folder', f.id) }, h('span', { class: 'shade' }, h('b', {}, f.name), h('span', {}, 'Pusty'))); };
+  setView(h('div', { class: 'view' }, h('div', { class: 'scroll' }, l.length ? h('div', { class: 'places' }, l.map(tile)) : h('div', { class: 'empty' }, h('p', {}, 'Nie masz jeszcze folderów. Do folderu możesz wrzucić dowolne zdjęcia, filmy i GIF-y, a jedno zdjęcie może być w kilku folderach.'), h('button', { class: 'btn main', onclick: addFolder }, 'Nowy folder')))),
+    'Foldery', '', [l.length ? h('button', { class: 'btn main', onclick: addFolder }, 'Nowy folder') : null]);
+}
+function folder(id) {
+  const f = folderById(id);
+  if (!f) return open('folders');
+  const l = pickIds(f.ids);
+  const rename = h('button', { class: 'btn', onclick: async () => { const name = await newFolder(S.folders.filter((x) => x.id !== id), f.name); if (name && name !== f.name) try { await changeFolder(id, { name }); redraw(); } catch (e) { fail(e); } } }, 'Zmień nazwę');
+  const remove = h('button', { class: 'btn', onclick: async () => {
+    try {
+      const at = S.folders.indexOf(f);
+      await saveFolders(S.folders.filter((x) => x.id !== id)); open('folders');
+      toast(`Folder „${f.name}” usunięty. Zdjęcia zostają w bibliotece.`, { time: 12000, actions: [['Cofnij', async (t) => { t.close(); try { await saveFolders(S.folders.toSpliced(at, 0, f)); redraw(); } catch (e) { fail(e); } }]] });
+    } catch (e) { fail(e); }
+  } }, 'Usuń folder');
+  showGrid(l, f.name, { sub: count(l), memory: l.length > 5 ? mem(f.name, l) : null, tools: [l.length ? h('button', { class: 'btn', title: 'Zapisz cały folder na komputerze', onclick: () => copy(l) }, 'Przekopiuj do…') : null, rename, remove],
+    empty: [h('p', {}, 'Ten folder jest pusty. Zaznacz zdjęcia w dowolnej zakładce i kliknij „Do folderu”.'), h('button', { class: 'btn main', onclick: () => open('library') }, 'Przejdź do biblioteki')],
+    extra: [['Wyjmij z folderu', async (sel) => {
+      const out = new Set(sel.map((a) => a.id)), was = f.ids;
+      try {
+        await changeFolder(id, { ids: folderById(id).ids.filter((x) => !out.has(x)) }); grid.clear(); redraw();
+        toast(`Wyjęte z folderu: ${sel.length}. Zdjęcia zostają w bibliotece.`, { time: 10000, actions: [['Cofnij', async (t) => { t.close(); const now = folderById(id); if (!now) return; try { await changeFolder(id, { ids: [...new Set([...now.ids, ...was.filter((x) => out.has(x))])] }); redraw(); } catch (e) { fail(e); } }]] });
+      } catch (e) { fail(e); }
+    }]] });
 }
 async function startScan() {
   const me = S.scan = { state: 'working', stage: 'paths', done: 0, total: 0 };
@@ -372,8 +440,7 @@ async function settings() {
   const d = dialog('', h('div', { class: 'stack' }, h('h2', {}, 'Ustawienia'),
     h('p', {}, 'Serwer: ', S.state.url),
     h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Miniatury na dysku: ', size), h('button', { class: 'btn', onclick: () => api('clearCache').then(() => { size.textContent = '0 MB'; }, fail) }, 'Wyczyść')),
-    h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: S.state.fullscreen, onchange: (e) => api('setOption', 'fullscreen', e.target.checked).then((s) => { S.state = s; }, fail) }), 'Uruchamiaj na pełnym ekranie (F11 przełącza)'),
-    h('button', { class: 'btn', onclick: async () => { d.close(); if (await confirmBox('Rozłączyć z Immichem? Zniknie też to, co galeria wie o osobach: imiona, grupy, rozpoznane twarze, miejsca ustawione w apce i to, co rozpoznała na zdjęciach. Zdjęcia w Immichu zostają.', 'Rozłącz')) { try { S.state = await api('disconnect'); S.places = {}; S.scan = null; S.view = ['library']; S.faces = null; S.look = null; S.filters = {}; S.sets.clear(); login(); } catch (e) { fail(e); } } } }, 'Rozłącz z Immichem'),
+    h('button', { class: 'btn', onclick: async () => { d.close(); if (await confirmBox('Rozłączyć z Immichem? Zniknie też to, co galeria wie o osobach: imiona, grupy, rozpoznane twarze, foldery, miejsca ustawione w apce i to, co rozpoznała na zdjęciach. Zdjęcia w Immichu zostają.', 'Rozłącz')) { try { S.state = await api('disconnect'); S.places = {}; S.folders = []; S.scan = null; S.view = ['library']; S.faces = null; S.look = null; S.filters = {}; S.sets.clear(); login(); } catch (e) { fail(e); } } } }, 'Rozłącz z Immichem'),
     h('div', { class: 'end' }, h('button', { class: 'btn main', onclick: () => d.close() }, 'Gotowe'))));
   api('cacheInfo').then((b) => { size.textContent = (b / 1e6).toFixed(0) + ' MB'; }, () => {});
 }
@@ -399,6 +466,15 @@ async function sync() {
     chrome(); if (fresh) render();
   }
   retry = setTimeout(sync, wait);
+}
+// Samo odświeża się co 10 minut; tu od razu, z informacją, co się zmieniło.
+async function refreshLibrary() {
+  if (S.syncing) return;
+  const before = S.byId;
+  const run = sync(); chrome(); await run;
+  if (!ui || S.offline) return; // o braku połączenia mówi baner
+  const added = S.assets.filter((a) => !before.has(a.id)).length, gone = [...before.keys()].filter((id) => !S.byId.has(id)).length;
+  toast(added || gone ? ['Odświeżone.', added && `Nowe: ${added.toLocaleString('pl-PL')}.`, gone && `Zniknęło: ${gone.toLocaleString('pl-PL')}.`].filter(Boolean).join(' ') : 'Wszystko jest aktualne.');
 }
 // Nie przebudowuj widoku pod palcami, gdy ktoś zaznacza, ogląda albo pisze.
 function refresh() {
@@ -441,7 +517,8 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Delete' && grid && !['INPUT', 'SELECT'].includes(e.target.tagName)) { const c = e.target.closest?.('.cell'); trash(grid.selected.size ? grid.items.filter((a) => grid.selected.has(a.id)) : c ? [grid.items[c.i]] : []); }
   else if (PARENT[S.view[0]] && ((e.key === 'Escape' && !['INPUT', 'SELECT'].includes(e.target.tagName)) || (e.altKey && e.key === 'ArrowLeft'))) { e.preventDefault(); goBack(); }
   else if (e.ctrlKey && e.key === 'f') { e.preventDefault(); ui.search.focus(); ui.search.select(); }
-  else if (e.ctrlKey && e.key === 'a' && grid && e.target.tagName !== 'INPUT') { e.preventDefault(); grid.items.forEach((a) => grid.selected.add(a.id)); grid.mark(); }
+  else if (e.ctrlKey && e.key === 'a' && grid && e.target.tagName !== 'INPUT') { e.preventDefault(); grid.selectAll(); }
+  else if (e.key === 'F5') { e.preventDefault(); refreshLibrary(); }
 });
 
 async function start() {
@@ -453,7 +530,7 @@ async function start() {
   S.state = await api('state'); fullscreen(S.state.isFull);
   api('words').then((w) => { S.things = new Things(w); if (ui && !document.querySelector('.full, dialog[open]')) refresh(); }, console.error);
   if (!S.state.connected) return login();
-  S.places = await api('places');
+  S.places = await api('places'); S.folders = await api('folders');
   const lib = await api('cached');
   if (lib) setAssets(lib);
   start();

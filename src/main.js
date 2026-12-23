@@ -9,6 +9,7 @@ const { Store } = require('./store');
 const { makeMovie, videoProxy } = require('./movie');
 const { sniff, isAnimated, NATIVE } = require('./formats');
 const { probe, stream } = require('./play');
+const { copyOriginals, safeName, freePath } = require('./copy');
 const { missing } = require('./fallback');
 const { toPlayable } = require('./motion');
 const { facePath } = require('./faces-path');
@@ -42,7 +43,7 @@ async function packKey(key) {
 }
 const publicState = () => ({
   connected: !!client, url: config.url || '', paused: !!config.paused, minPhotos: config.minPhotos ?? 20,
-  size: config.size || 150, fullscreen: config.fullscreen !== false, isFull: !!win?.isFullScreen(), music: config.music ? path.basename(config.music) : '',
+  size: config.size || 150, isFull: !!win?.isFullScreen(), music: config.music ? path.basename(config.music) : '',
 });
 const need = () => { if (!client) throw new ImmichError('auth', 'Najpierw połącz się z Immichem.'); return client; };
 const checkId = (id) => { if (!UUID.test(id)) throw new Error('Niepoprawny identyfikator.'); return id; };
@@ -225,19 +226,15 @@ const faces = {
 let quitting = false;
 
 /* ---------- pliki wynikowe ---------- */
-const safeName = (s) => (String(s || '').replace(/[\/\\:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '') || 'Bez tytułu').slice(0, 90);
-function freePath(dir, name, ext) {
-  let p = path.join(dir, name + ext);
-  for (let i = 2; fs.existsSync(p); i++) p = path.join(dir, `${name} (${i})${ext}`);
-  return p;
-}
-const produced = new Set();
+const produced = new Set(), picked = new Set();
+let copyAbort = null;
 
 async function forget() { // wszystko, co pochodzi z poprzedniego serwera
   clearTimeout(settling); removed.clear(); restored.clear();
   probes.clear();
   await store.remove('library');
   await store.remove('places');
+  await store.remove('folders');
   await faces.call('reset');
   await fsp.rm(thumbs.dir, { recursive: true, force: true });
 }
@@ -311,7 +308,7 @@ const handlers = {
   stopScan: () => faces.call('stopScan'),
   rejectPlace: (ids, city) => faces.call('rejectPlace', ids.map(checkId), String(city)),
   async pauseFaces(v) { config.paused = !!v; await saveConfig(); await faces.call('pause', !!v); return publicState(); },
-  async setOption(k, v) { if (['minPhotos', 'size'].includes(k)) { config[k] = Number(v); await saveConfig(); } if (k === 'fullscreen') { config.fullscreen = !!v; await saveConfig(); win?.setFullScreen(!!v); } return publicState(); },
+  async setOption(k, v) { if (['minPhotos', 'size'].includes(k)) { config[k] = Number(v); await saveConfig(); } return publicState(); },
   async pickMusic() {
     const r = await dialog.showOpenDialog(win, { title: 'Wybierz muzykę', defaultPath: app.getPath('music'), properties: ['openFile'],
       filters: [{ name: 'Muzyka', extensions: ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wav'] }] });
@@ -345,27 +342,33 @@ const handlers = {
     } finally { movieAbort = null; }
   },
   cancelMovie: () => { movieAbort?.abort(); },
-  async saveOriginals(ids) {
-    const r = await dialog.showOpenDialog(win, { title: 'Gdzie zapisać oryginały?', defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Zapisz tutaj' });
-    if (r.canceled) return null;
-    const dir = r.filePaths[0];
-    let n = 0;
-    for (const id of ids) {
-      checkId(id);
-      const res = await need().request(`/assets/${id}/original`, { timeout: 0 });
-      const cd = res.headers.get('content-disposition') || '';
-      const star = cd.match(/filename\*=UTF-8''([^;]+)/i), plain = cd.match(/filename="?([^";]+)"?/i);
-      let name = id;
-      try { name = star ? decodeURIComponent(star[1]) : plain ? decodeURIComponent(plain[1]) : id; } catch { name = plain?.[1] || id; }
-      const ext = path.extname(name) || '.' + ((res.headers.get('content-type') || '').split('/')[1] || 'bin').replace(/[^a-z0-9].*$/i, '');
-      const out = freePath(dir, safeName(path.basename(name, path.extname(name))), ext.replace(/[^.a-z0-9]/gi, '').slice(0, 10));
-      await require('stream/promises').pipeline(require('stream').Readable.fromWeb(res.body), fs.createWriteStream(out + '.part'));
-      await fsp.rename(out + '.part', out);
-      produced.add(out);
-      win?.webContents.send('downloadProgress', { done: ++n, total: ids.length });
-    }
-    return { dir, n };
+  // Foldery użytkownika. Żyją w galerii: to listy zdjęć, a pliki zostają w Immichu.
+  folders: () => store.read('folders', []),
+  async setFolders(list) {
+    await store.write('folders', list.slice(0, 1000).map((f) => ({ id: checkId(f.id), name: String(f.name).trim().slice(0, 80) || 'Bez nazwy', ids: [...new Set(f.ids.map(checkId))] })));
   },
+  // Foldery na komputerze, do których ostatnio coś skopiowano.
+  copyDirs: () => (config.copyDirs || []).filter((d) => fs.existsSync(d)),
+  async pickDir() {
+    const last = handlers.copyDirs()[0];
+    const r = await dialog.showOpenDialog(win, { title: 'Dokąd przekopiować?', defaultPath: last || app.getPath('documents'), properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Kopiuj tutaj' });
+    if (r.canceled) return null;
+    picked.add(r.filePaths[0]);
+    return r.filePaths[0];
+  },
+  async copyTo(ids, dir) { // tylko do folderu wskazanego w oknie systemowym, teraz albo wcześniej
+    if (!picked.has(dir) && !config.copyDirs?.includes(dir)) throw new Error('Najpierw wybierz folder.');
+    if (copyAbort) throw new Error('Jedno kopiowanie już trwa. Poczekaj, aż się skończy.');
+    ids.forEach(checkId);
+    copyAbort = new AbortController();
+    try {
+      const { files, ...r } = await copyOriginals({ client: need(), ids, dir, signal: copyAbort.signal, onProgress: (p) => win?.webContents.send('downloadProgress', p) });
+      if (r.n + r.same) { config.copyDirs = [dir, ...(config.copyDirs || []).filter((d) => d !== dir)].slice(0, 6); await saveConfig(); }
+      return r;
+    } finally { copyAbort = null; }
+  },
+  cancelCopy: () => { copyAbort?.abort(); },
+  openDir: (d) => { if (picked.has(d) || config.copyDirs?.includes(d)) return shell.openPath(d).then(() => undefined); },
   showFile: (p) => { if (produced.has(p)) shell.showItemInFolder(p); },
   openFile: (p) => { if (produced.has(p)) return shell.openPath(p).then(() => undefined); },
   async cacheInfo() {
@@ -389,16 +392,16 @@ for (const [ch, fn] of Object.entries(handlers)) {
 function createWindow() {
   Menu.setApplicationMenu(null);
   win = new BrowserWindow({
-    width: 1360, height: 860, minWidth: 820, minHeight: 560, backgroundColor: '#131315', title: 'Galeria++', show: false, fullscreen: config.fullscreen !== false,
+    width: 1360, height: 860, minWidth: 820, minHeight: 560, backgroundColor: '#131315', title: 'Galeria++', show: false,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { win.maximize(); win.show(); }); // na cały ekran, ale z paskiem zadań
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.on('before-input-event', (_e, i) => { if (i.type === 'keyDown' && i.key === 'F11') win.setFullScreen(!win.isFullScreen()); });
   for (const [ev, on] of [['enter-full-screen', true], ['leave-full-screen', false]]) win.on(ev, () => win?.webContents.send('fullscreen', on));
-  win.on('closed', () => { win = null; movieAbort?.abort(); });
+  win.on('closed', () => { win = null; movieAbort?.abort(); copyAbort?.abort(); });
   win.loadURL('galeria://app/index.html');
 }
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });

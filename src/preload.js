@@ -7,7 +7,7 @@ const call = (ch) => async (...a) => {
 };
 const api = {};
 for (const ch of ['state', 'connect', 'disconnect', 'cached', 'sync', 'people', 'faces', 'pauseFaces', 'places', 'setPlaces', 'scanPlaces', 'info', 'probe', 'trashInfo', 'trash', 'restore', 'setFullScreen', 'quit', 'words', 'seen', 'placeCities', 'stopScan', 'rejectPlace', 'setOption',
-  'pickMusic', 'clearMusic', 'saveCollage', 'makeMovie', 'cancelMovie', 'saveOriginals', 'showFile', 'openFile', 'cacheInfo', 'clearCache']) api[ch] = call(ch);
+  'pickMusic', 'clearMusic', 'saveCollage', 'makeMovie', 'cancelMovie', 'folders', 'setFolders', 'copyDirs', 'pickDir', 'copyTo', 'cancelCopy', 'openDir', 'showFile', 'openFile', 'cacheInfo', 'clearCache']) api[ch] = call(ch);
 api.on = (ch, fn) => {
   if (!['libraryPart', 'fullscreen', 'facesProgress', 'peopleChanged', 'placesProgress', 'thingsProgress', 'movieProgress', 'downloadProgress'].includes(ch)) return;
   ipcRenderer.on(ch, (_e, d) => fn(d));

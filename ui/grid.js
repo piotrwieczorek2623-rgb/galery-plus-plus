@@ -134,6 +134,7 @@ export class Grid {
     for (let k = a; k <= b; k++) { const id = this.items[k].id; if (on || range) this.selected.add(id); else this.selected.delete(id); }
     this.last = i; this.mark();
   }
+  selectAll() { for (const a of this.items) this.selected.add(a.id); this.mark(); }
   clear() { this.selected.clear(); this.last = null; this.mark(); }
   mark() {
     this.el.classList.toggle('selecting', this.selected.size > 0);
