@@ -194,7 +194,7 @@ export function understand(words, { things, people = [], places = [] }) {
   const out = [];
   for (let i = 0; i < words.length;) {
     const w = words[i], t = things?.at(words, i);
-    const hit = { word: w, things: t ? t.all : [], people: people.filter((p) => p.words.includes(w)).map((p) => p.id), places: places.filter((p) => p.words.includes(w)).map((p) => p.key), months: [], kind: /^(film|filmy|filmow|filmik\w*|wideo|video)$/.test(w) ? 'v' : /^ulubion\w+$/.test(w) ? 'f' : w === 'live' ? 'm' : null, name: t?.name };
+    const hit = { word: w, things: t ? t.all : [], people: people.filter((p) => p.words.includes(w)).map((p) => p.id), places: places.filter((p) => p.words.includes(w)).map((p) => p.key), months: [], kind: /^(film|filmy|filmow|filmik\w*|wideo|video)$/.test(w) ? 'v' : /^ulubion\w+$/.test(w) ? 'f' : w === 'live' ? 'm' : /^gif(y|a|ow|ami|em)?$/.test(w) ? 'g' : null, name: t?.name };
     const any = () => hit.things.length || hit.people.length || hit.places.length || hit.kind || hit.months.length;
     if (!any()) {
       hit.people = people.filter((p) => p.words.some((x) => x.startsWith(w))).map((p) => p.id);

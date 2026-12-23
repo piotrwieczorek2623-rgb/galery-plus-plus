@@ -6,7 +6,10 @@ const os = require('os');
 const path = require('path');
 const { Immich, ImmichError, findServer, loginForKey, pool } = require('./immich');
 const { Store } = require('./store');
-const { makeMovie } = require('./movie');
+const { makeMovie, videoProxy } = require('./movie');
+const { sniff, isAnimated, NATIVE } = require('./formats');
+const { probe, stream } = require('./play');
+const { missing } = require('./fallback');
 const { toPlayable } = require('./motion');
 const { facePath } = require('./faces-path');
 
@@ -20,7 +23,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png' };
 const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 
-let win, store, config, client, thumbs, motions, movieAbort;
+let win, store, config, client, thumbs, motions, anims, views, movieAbort;
 
 /* ---------- ustawienia ---------- */
 const saveConfig = () => store.write('config', config);
@@ -67,14 +70,27 @@ class DiskCache {
     } finally { const next = this.waiting.pop(); if (next) next(); else this.active--; }
   }
 }
-const loadThumb = async (id) => Buffer.from(await (await need().request(`/assets/${id}/thumbnail?size=thumbnail`)).arrayBuffer());
-const loadMotion = async (id) => toPlayable(Buffer.from(await (await need().request(`/assets/${id}/video/playback`, { timeout: 60000 })).arrayBuffer()), ffmpegPath);
-function sniff(b) {
-  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
-  if (b[0] === 0x89) return 'image/png';
-  if (b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
-  return 'application/octet-stream';
+const original = async (id) => Buffer.from(await (await need().request(`/assets/${id}/original`, { timeout: 180000 })).arrayBuffer());
+const loadThumb = async (id) => {
+  try { return Buffer.from(await (await need().request(`/assets/${id}/thumbnail?size=thumbnail`)).arrayBuffer()); }
+  catch (e) { if (!missing(e)) throw e; return Buffer.from(await faces.call('rescue', id, 'thumbnail')); }
+};
+const loadAnim = async (id) => { const b = await original(id); if (!isAnimated(b, sniff(b))) throw new Error('To nie jest animacja.'); return b; };
+const loadPhoto = async (id) => Buffer.from(await faces.call('rescue', id, 'view'));
+// Podgląd dla kolaży i filmów: z Immicha, a gdy go nie ma, z oryginału.
+async function still(id) {
+  try { return Buffer.from(await (await need().request(`/assets/${id}/thumbnail?size=preview`)).arrayBuffer()); }
+  catch (e) { if (!missing(e)) throw e; return Buffer.from(await faces.call('rescue', id, 'preview')); }
 }
+// Pośrednik, przez który ffmpeg czyta filmy bez klucza w liście procesów; żyje tak długo jak apka.
+let proxy; const probes = new Map();
+const source = async (id) => (await (proxy ??= videoProxy(need))).url(id);
+async function probeOf(id) {
+  if (!probes.has(id)) probes.set(id, source(id).then((u) => probe(ffmpegPath, u)).catch((e) => { probes.delete(id); throw e; }));
+  return probes.get(id);
+}
+const loadMotion = async (id) => toPlayable(Buffer.from(await (await need().request(`/assets/${id}/video/playback`, { timeout: 60000 })).arrayBuffer()), ffmpegPath);
+const typeOf = (b) => NATIVE[sniff(b)] || 'application/octet-stream';
 
 async function serve(request) {
   const u = new URL(request.url);
@@ -90,11 +106,21 @@ async function serve(request) {
     checkId(id);
     if (kind === 'thumb') {
       const b = await thumbs.get(kind, id);
-      return new Response(b, { headers: { 'Content-Type': sniff(b), 'Cache-Control': 'max-age=86400' } });
+      return new Response(b, { headers: { 'Content-Type': typeOf(b), 'Cache-Control': 'max-age=86400' } });
     }
     if (kind === 'preview') {
-      const r = await need().request(`/assets/${id}/thumbnail?size=preview`, { signal: request.signal });
+      let r;
+      try { r = await need().request(`/assets/${id}/thumbnail?size=preview`, { signal: request.signal }); }
+      catch (e) { if (!missing(e)) throw e; const b = await views.get('photo', id); return new Response(b, { headers: { 'Content-Type': typeOf(b), 'Cache-Control': 'max-age=86400' } }); }
       return new Response(r.body, { headers: { 'Content-Type': r.headers.get('content-type') || 'image/jpeg', 'Cache-Control': 'max-age=86400' } });
+    }
+    if (kind === 'anim') {
+      const b = await anims.get(kind, id);
+      return new Response(b, { headers: { 'Content-Type': typeOf(b), 'Cache-Control': 'max-age=86400' } });
+    }
+    if (kind === 'play') { // film zamieniany w locie, od podanej sekundy
+      const p = await probeOf(id), at = Math.max(0, Number(u.searchParams.get('t')) || 0);
+      return new Response(stream(ffmpegPath, await source(id), p, at, request.signal), { headers: { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' } });
     }
     if (kind === 'motion') {
       const b = await motions.get(kind, id), h = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes' };
@@ -161,7 +187,7 @@ const faces = {
       console.error('Proces twarzy zakończył się, kod', code);
       win?.webContents.send('facesProgress', this.progress = { state: 'error', done: 0, total: 0 });
     });
-    this.call('init', { dir: app.getPath('userData'), models: path.join(root, 'models') }).catch(console.error);
+    this.call('init', { dir: app.getPath('userData'), models: path.join(root, 'models'), ffmpeg: ffmpegPath }).catch(console.error);
     this.call('pause', !!config.paused).catch(console.error);
     this.login();
   },
@@ -183,6 +209,7 @@ function freePath(dir, name, ext) {
 const produced = new Set();
 
 async function forget() { // wszystko, co pochodzi z poprzedniego serwera
+  probes.clear();
   await store.remove('library');
   await store.remove('places');
   await faces.call('reset');
@@ -230,6 +257,8 @@ const handlers = {
   scanPlaces: (items, hints) => faces.call('scanPlaces', items, hints),
   words: () => faces.call('words'),
   seen: (ks) => faces.call('seen', ks.map(Number).slice(0, 40)),
+  async info(id) { const a = await need().json(`/assets/${checkId(id)}`); return { name: a.originalFileName || '', mime: a.originalMimeType || '' }; },
+  probe: (id) => probeOf(checkId(id)),
   placeCities: () => faces.call('placeCities'),
   stopScan: () => faces.call('stopScan'),
   rejectPlace: (ids, city) => faces.call('rejectPlace', ids.map(checkId), String(city)),
@@ -252,12 +281,12 @@ const handlers = {
   },
   async makeMovie({ items, format, title, titlePng, useMusic }) {
     if (movieAbort) throw new Error('Jeden film już się robi. Poczekaj, aż skończy.');
-    const list = items.slice(0, 40).map((i) => ({ id: checkId(i.id), v: !!i.v, m: i.m ? checkId(i.m) : null, d: Number(i.d) || 0, r: Number(i.r) || 1 }));
+    const list = items.slice(0, 40).map((i) => ({ id: checkId(i.id), v: !!i.v, m: i.m ? checkId(i.m) : null, g: !!i.g, d: Number(i.d) || 0, r: Number(i.r) || 1 }));
     if (!list.length) throw new Error('Wybierz przynajmniej jedno zdjęcie.');
     const music = useMusic && config.music && fs.existsSync(config.music) ? config.music : null;
     movieAbort = new AbortController();
     try {
-      const r = await makeMovie({ client: need(), ffmpeg: ffmpegPath, items: list, format, title: titlePng ? Buffer.from(titlePng) : null, music,
+      const r = await makeMovie({ client: need(), ffmpeg: ffmpegPath, still, anim: async (id) => { const b = await anims.get('anim', id); return sniff(b) === 'webp' ? Buffer.from(await faces.call('toGif', b)) : b; }, items: list, format, title: titlePng ? Buffer.from(titlePng) : null, music,
         out: freePath(path.join(app.getPath('videos'), 'Galeria++'), safeName(title || 'Film'), '.mp4'),
         signal: movieAbort.signal, onProgress: (p) => win?.webContents.send('movieProgress', p) });
       produced.add(r.out);
@@ -332,6 +361,8 @@ app.whenReady().then(async () => {
   const cacheDir = path.join(app.getPath('userData'), 'miniatury');
   thumbs = new DiskCache(cacheDir, 10, loadThumb);
   motions = new DiskCache(cacheDir, 2, loadMotion);
+  anims = new DiskCache(cacheDir, 4, loadAnim);
+  views = new DiskCache(cacheDir, 2, loadPhoto);
   await loadClient();
   protocol.handle('galeria', serve);
   faces.start();

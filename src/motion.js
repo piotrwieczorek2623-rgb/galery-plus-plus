@@ -2,7 +2,7 @@
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn } = require('./ffmpeg');
 
 // iPhone nagrywa ruch Live Photos w HEVC, a Immich nie zawsze go przerabia.
 // Okno na Linuksie HEVC nie odtworzy, więc taki klip zamieniamy na H.264 tutaj, a nie na Raspberry Pi.

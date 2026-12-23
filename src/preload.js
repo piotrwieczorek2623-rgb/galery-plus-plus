@@ -6,7 +6,7 @@ const call = (ch) => async (...a) => {
   return r;
 };
 const api = {};
-for (const ch of ['state', 'connect', 'disconnect', 'cached', 'sync', 'people', 'faces', 'pauseFaces', 'places', 'setPlaces', 'scanPlaces', 'words', 'seen', 'placeCities', 'stopScan', 'rejectPlace', 'setOption',
+for (const ch of ['state', 'connect', 'disconnect', 'cached', 'sync', 'people', 'faces', 'pauseFaces', 'places', 'setPlaces', 'scanPlaces', 'info', 'probe', 'words', 'seen', 'placeCities', 'stopScan', 'rejectPlace', 'setOption',
   'pickMusic', 'clearMusic', 'saveCollage', 'makeMovie', 'cancelMovie', 'saveOriginals', 'showFile', 'openFile', 'cacheInfo', 'clearCache']) api[ch] = call(ch);
 api.on = (ch, fn) => {
   if (!['libraryPart', 'facesProgress', 'peopleChanged', 'placesProgress', 'thingsProgress', 'movieProgress', 'downloadProgress'].includes(ch)) return;

@@ -4,10 +4,10 @@ Desktopowa galeria dla Linux Mint. Łączy się z Immichem i pokazuje wszystkie 
 
 ## Instalacja
 
-Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.4.0_amd64.deb` albo w folderze, w którym leży:
+Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.5.0_amd64.deb` albo w folderze, w którym leży:
 
 ```
-sudo apt install ./galeria-plus-plus_0.4.0_amd64.deb
+sudo apt install ./galeria-plus-plus_0.5.0_amd64.deb
 ```
 
 Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (samo IP wystarczy, port 2283 dopisze się sam), e-mail i hasło. Dysku SMB nie trzeba podpinać, ale VPN musi działać.
@@ -22,6 +22,8 @@ Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (s
 - Każda zakładka ma swoje filtry, między innymi rodzaj, rok, miejsce, osobę i to, co widać.
 - „Ustaw miejsce” i „Skanuj miejsca” zapisują miejsca tylko w galerii na tym komputerze (w Immichu nic się nie zmienia). Skan patrzy na zdjęcia z tych samych dni, nazwy folderów i obraz, a zapisuje dopiero to, co zatwierdzisz. Po obrazie zna około 240 miast, głównie po znanych zabytkach.
 - Live Photos mają znacznik na miniaturce i własną zakładkę. Ruch z dźwiękiem włącza się po najechaniu na „Live” w podglądzie albo po przytrzymaniu zdjęcia, a filmy i wspomnienia używają go zamiast nieruchomego kadru. Immich musi mieć oba pliki: zdjęcie i film MOV.
+- GIF-y, animowane WebP i PNG mają znacznik „GIF”, ruszają się pod kursorem i w podglądzie. Znajdziesz je filtrem „Rodzaj” albo wpisując „gify”.
+- Otwiera też to, z czym Immich sobie nie poradził: gdy brakuje podglądu, pobiera oryginał i robi podgląd tutaj (HEIC, JPEG XL, AVIF, TIFF, JPEG 2000, PSD, BMP, SVG i RAW-y; z RAW-a bierze podgląd zapisany przez aparat). Filmy, których okno nie odtwarza (np. AVI, WMV, MPG, MTS, HEVC), zamienia w locie na tym komputerze.
 - Kolaże zapisuje w `Obrazy/Galeria++` (lub `Pictures`), filmy w `Wideo/Galeria++` (lub `Videos`).
 - Miniatury, imiona i rozpoznane twarze leżą w `~/.config/Galeria++`.
 
@@ -44,6 +46,9 @@ npm run deb    # zbuduj instalator w dist/
 | `src/worker.js`, `src/faces.js` | osobny proces: wykrywanie twarzy i grupowanie w osoby |
 | `src/places.js` | skan miejsc: model obrazu i łączenie wskazówek |
 | `src/motion.js` | ruch z Live Photos: zamiana HEVC na format, który okno odtworzy |
+| `src/formats.js`, `src/fallback.js` | podgląd z oryginału, gdy Immich go nie ma |
+| `src/play.js` | zamiana w locie filmów, których okno nie odtworzy |
+| `src/ffmpeg.js` | uruchamianie ffmpeg |
 | `src/things.js` | szukanie po tym, co widać |
 | `src/movie.js` | składanie filmów przez ffmpeg |
 | `ui/lib.js` | dobór zdjęć, wspomnienia, układy kolaży |
@@ -56,4 +61,4 @@ npm run deb    # zbuduj instalator w dist/
 
 ## Modele
 
-`models/det_10g.onnx` i `models/w600k_r50.onnx` pochodzą z paczki `buffalo_l` projektu InsightFace (https://github.com/deepinsight/insightface/releases/tag/v0.7). Jej autorzy pozwalają używać modeli tylko niekomercyjnie, więc apki z nimi nie wolno sprzedawać. `models/clip-vit-b16-int8.onnx` to CLIP ViT-B/16 od OpenAI (MIT), zmniejszony do 8 bitów, a `places.json` i `places.bin` to lista miast i zabytków policzona tym modelem. `things.json` i `things.bin` to polskie hasła do wyszukiwarki policzone tym samym modelem; progi i część haseł są dostrojone na opisach ze zbioru COCO (CC BY 4.0), a odmiana wyrazów pochodzi ze słownika ortograficznego sjp.pl (Creative Commons i inne). Nazwy miast pochodzą z GeoNames (CC BY 4.0). ffmpeg z `ffmpeg-static` jest na licencji GPL.
+`models/det_10g.onnx` i `models/w600k_r50.onnx` pochodzą z paczki `buffalo_l` projektu InsightFace (https://github.com/deepinsight/insightface/releases/tag/v0.7). Jej autorzy pozwalają używać modeli tylko niekomercyjnie, więc apki z nimi nie wolno sprzedawać. `models/clip-vit-b16-int8.onnx` to CLIP ViT-B/16 od OpenAI (MIT), zmniejszony do 8 bitów, a `places.json` i `places.bin` to lista miast i zabytków policzona tym modelem. `things.json` i `things.bin` to polskie hasła do wyszukiwarki policzone tym samym modelem; progi i część haseł są dostrojone na opisach ze zbioru COCO (CC BY 4.0), a odmiana wyrazów pochodzi ze słownika ortograficznego sjp.pl (Creative Commons i inne). Nazwy miast pochodzą z GeoNames (CC BY 4.0). ffmpeg z `ffmpeg-static` jest na licencji GPL, `libheif-js` (HEIC) na LGPL-3.0, a `@jsquash/jxl` (JPEG XL) na Apache-2.0.

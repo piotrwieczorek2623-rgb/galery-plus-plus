@@ -10,6 +10,8 @@ const sharp = require('sharp');
 const uuid = (n) => { const h = crypto.createHash('md5').update('a' + n).digest('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20)}`; };
 const ls = (d) => (fs.existsSync(d) ? fs.readdirSync(d).sort().map((f) => path.join(d, f)) : []);
 
+const VIDEO = /\.(3gp|avi|flv|insv|m2ts|m4v|mkv|mov|mp4|mpg|mts|mxf|ts|vob|webm|wmv)$/i;
+const MIME = { gif: 'image/gif', webp: 'image/webp', png: 'image/png', avif: 'image/avif', heic: 'image/heic', svg: 'image/svg+xml' };
 function build(media, now) {
   let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
   const scenes = ls(path.join(media, 'scenes')), faces = ls(path.join(media, 'faces')), videos = ls(path.join(media, 'videos')), out = [];
@@ -23,15 +25,18 @@ function build(media, now) {
   const root = path.join(media, 'places');
   if (fs.existsSync(root)) fs.readdirSync(root).sort().forEach((name, k) => ls(path.join(root, name)).forEach((file, i) => out.push({ id: uuid(name + i), t: now - (30 + k * 40) * D + i * 6e5, file, dir: name })));
   out.sort((a, b) => b.t - a.t);
+  // formats/: każdy plik to osobny materiał. Podgląd mają tylko animacje, reszta udaje pliki, z którymi Immich sobie nie poradził.
+  ls(path.join(media, 'formats')).forEach((file, i) => { const film = VIDEO.test(file); out.push({ id: uuid('format' + i), t: now - 36e5 - i * 6e4, format: true, anim: /anim/.test(file), noThumb: !/anim/.test(file), ...(film ? { video: file } : { file }) }); });
+  out.sort((a, b) => b.t - a.t);
   // Co piąte zdjęcie to Live Photo; klipy z live/ (np. HEVC z iPhone'a), a bez tego katalogu z videos/.
   const clips = ls(path.join(media, 'live')).length ? ls(path.join(media, 'live')) : videos;
-  if (clips.length) out.forEach((a, i) => { if (a.file && !a.dir && Number('0x' + a.id.slice(0, 6)) % 5 === 0) a.motion = { id: uuid('live' + i), video: clips[parseInt(a.id.slice(6, 8), 16) % clips.length] }; });
-  return process.env.EVERY ? out.filter((a, i) => a.dir || i % process.env.EVERY === 0) : out;
+  if (clips.length) out.forEach((a, i) => { if (a.file && !a.dir && !a.format && Number('0x' + a.id.slice(0, 6)) % 5 === 0) a.motion = { id: uuid('live' + i), video: clips[parseInt(a.id.slice(6, 8), 16) % clips.length] }; });
+  return process.env.EVERY ? out.filter((a, i) => a.dir || a.format || i % process.env.EVERY === 0) : out;
 }
 
 async function createMock({ media, now = Date.now(), old = false }) {
   const assets = build(media, now), byId = new Map(assets.flatMap((a) => [[a.id, a], ...(a.motion ? [[a.motion.id, a.motion]] : [])])), sizes = new Map(), keys = new Set(['test-key']), log = [];
-  for (const f of new Set(assets.map((a) => a.file).filter(Boolean))) { const m = await sharp(f).metadata(); sizes.set(f, m.width / m.height); }
+  for (const f of new Set(assets.map((a) => a.file).filter(Boolean))) { const m = await sharp(f).metadata().catch(() => ({ width: 3, height: 2 })); sizes.set(f, m.width / m.height); }
   const month = (a) => new Date(a.t).toISOString().slice(0, 7) + '-01';
   const cache = new Map();
   const state = { down: false };
@@ -52,10 +57,13 @@ async function createMock({ media, now = Date.now(), old = false }) {
     if (p === '/timeline/bucket') {
       const l = assets.filter((a) => month(a) === u.searchParams.get('timeBucket')), col = (f) => l.map(f);
       return json(200, { id: col((a) => a.id), fileCreatedAt: col((a) => new Date(a.t - 36e5).toISOString()), localOffsetHours: col(() => 1), isImage: col((a) => !a.video), isFavorite: col((a) => a.fav), isTrashed: col(() => false),
-        ratio: col((a) => (a.video ? 16 / 9 : sizes.get(a.file))), duration: col((a) => (a.video ? (old ? '0:00:06.000' : 6000) : null)), city: col((a) => a.city || null), country: col((a) => a.country || null), thumbhash: col(() => null), livePhotoVideoId: col((a) => a.motion?.id || null), projectionType: col(() => null), ownerId: col(() => uuid('o')), visibility: col(() => 'timeline') });
+        ratio: col((a) => (a.video ? 16 / 9 : sizes.get(a.file))), duration: col((a) => (a.video ? (old ? '0:00:06.000' : 6000) : a.anim && !old ? 2000 : null)), city: col((a) => a.city || null), country: col((a) => a.country || null), thumbhash: col(() => null), livePhotoVideoId: col((a) => a.motion?.id || null), projectionType: col(() => null), ownerId: col(() => uuid('o')), visibility: col(() => 'timeline') });
     }
+    const one = p.match(/^\/assets\/([^/]+)$/), info = one && byId.get(one[1]);
+    if (info) { const f = info.file || info.video; return json(200, { id: info.id, type: info.video ? 'VIDEO' : 'IMAGE', originalFileName: path.basename(f), originalMimeType: info.video ? 'video/mp4' : MIME[path.extname(f).slice(1).toLowerCase()] || 'image/jpeg', exifInfo: { fileSizeInByte: fs.statSync(f).size } }); }
     const m = p.match(/^\/assets\/([^/]+)\/(thumbnail|video\/playback|original)$/), a = m && byId.get(m[1]);
     if (!a) return json(404, {});
+    if (m[2] === 'thumbnail' && a.noThumb) return json(404, { message: 'Asset media not found' });
     if (m[2] === 'thumbnail') {
       const preview = u.searchParams.get('size') === 'preview', src = a.file || a.video.replace(/videos(.*)\.mp4$/, 'posters$1.jpg'), k = src + preview;
       if (!cache.has(k)) cache.set(k, preview ? sharp(src).resize(1440, 1440, { fit: 'inside', withoutEnlargement: true }).flatten().jpeg().toBuffer() : sharp(src).resize(250, 250, { fit: 'outside' }).flatten().webp().toBuffer());

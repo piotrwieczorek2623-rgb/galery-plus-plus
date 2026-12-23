@@ -7,8 +7,9 @@ const { Engine, FaceDb, facePath } = require('./faces');
 const { Immich, pool } = require('./immich');
 const { PlaceModel, PlaceDb, suggest } = require('./places');
 const { Things } = require('./things');
+const fallback = require('./fallback');
 
-let dir, models, db, engine, client, list = [], paused = false, running = null, again = false;
+let dir, models, ffmpeg, db, engine, client, list = [], paused = false, running = null, again = false;
 let placeDb, placeModel, things, stamp = 0, scan = null;
 const port = process.parentPort;
 const send = (m) => port.postMessage(m);
@@ -25,7 +26,7 @@ const model = () => (placeModel ??= PlaceModel.load(models, threads()).catch((e)
 async function embed(c, id) {
   const net = await model();
   let buf = await fsp.readFile(path.join(dir, 'miniatury', 'thumb', id.slice(0, 2), id)).catch(() => null);
-  try { buf ??= Buffer.from(await (await c.request(`/assets/${id}/thumbnail?size=thumbnail`)).arrayBuffer()); }
+  try { buf ??= await fallback.get(c, ffmpeg, id, 'thumbnail'); }
   catch (e) { if (e.code !== 'server') throw e; }
   if (!buf) return;
   try { const v = await net.embed(buf); if (c === client) { placeDb.put(id, v); stamp++; } } catch (e) { console.error('Obraz: pominięto', id, e.message); }
@@ -68,7 +69,7 @@ async function work() {
     await pool(todo, 3, async ([asset, t]) => {
       if (paused || c !== client) throw STOP;
       let buf = null;
-      try { buf = Buffer.from(await (await c.request(`/assets/${asset}/thumbnail?size=preview`)).arrayBuffer()); }
+      try { buf = await fallback.get(c, ffmpeg, asset, 'preview'); }
       catch (e) { if (e.code !== 'server') throw e; } // brak podglądu jednego pliku: pomiń do następnego uruchomienia
       const step = gpu.catch(() => {}).then(async () => {
         if (c !== client) throw STOP;
@@ -139,7 +140,7 @@ async function scanPlaces(items, hints = []) {
 }
 
 const commands = {
-  init(o) { dir = o.dir; models = o.models; db = new FaceDb(path.join(dir, 'twarze.db')); placeDb = new PlaceDb(path.join(dir, 'miejsca.db')); things = new Things(models); },
+  init(o) { dir = o.dir; models = o.models; ffmpeg = o.ffmpeg; db = new FaceDb(path.join(dir, 'twarze.db')); placeDb = new PlaceDb(path.join(dir, 'miejsca.db')); things = new Things(models); },
   client(o) { client = o ? new Immich(o.base, o.key) : null; },
   async library(items) { // [id, czas], od najnowszych
     list = items;
@@ -158,6 +159,10 @@ const commands = {
     db = new FaceDb(path.join(dir, 'twarze.db'));
     placeDb = new PlaceDb(path.join(dir, 'miejsca.db')); stamp++;
   },
+  // Podgląd z oryginału dla okna, gdy Immich go nie ma.
+  // Animowany WebP jako GIF, bo ffmpeg takich nie czyta.
+  toGif: async (buf) => new Uint8Array(await require('sharp')(Buffer.from(buf), { animated: true, limitInputPixels: 1e9 }).resize({ width: 960, withoutEnlargement: true }).gif({ effort: 1 }).toBuffer()),
+  rescue: (id, size) => fallback.rescue(client, ffmpeg, id, size),
   scanPlaces,
   words: () => ({ things: things.things.map(({ n, a }) => ({ n, a })), forms: things.forms }),
   seen: (ks) => things.seen(ks, () => placeDb.rows(), stamp),

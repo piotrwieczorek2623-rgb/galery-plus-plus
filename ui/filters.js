@@ -6,7 +6,7 @@ const count = (l, f) => { const m = new Map(); for (const a of l) { const k = f(
 const n = (x) => x.toLocaleString('pl-PL');
 export const POPULAR = ['zwierzę', 'pies', 'kot', 'samochód', 'jedzenie', 'plaża', 'morze', 'góra', 'las', 'śnieg', 'zachód słońca', 'kwiat', 'miasto', 'selfie', 'zdjęcie grupowe', 'dziecko', 'urodziny', 'ślub', 'koncert', 'dokument', 'zrzut ekranu'];
 const year = (a) => new Date(a.t).getUTCFullYear(), month = (a) => new Date(a.t).getUTCMonth();
-const kind = (a) => (a.v ? 'v' : a.m ? 'm' : 'p');
+const kind = (a) => (a.v ? 'v' : a.m ? 'm' : a.g ? 'g' : 'p');
 
 export const active = (f) => Object.values(f).some((x) => x !== '' && x != null);
 // sets: Map klucza („p:3”, „s:12”) na zbiór id zdjęć
@@ -29,10 +29,10 @@ export function gridFilters(items, f, { people, things, change }) {
   const places = [...count(items, (a) => a.c || '-')].sort((a, b) => b[1] - a[1]), where = new Map(items.filter((a) => a.c).map((a) => [a.c, a.k]));
   const months = f.year ? [...count(items.filter((a) => year(a) === +f.year), month)].sort((a, b) => a[0] - b[0]) : [];
   const monthPl = (m) => new Intl.DateTimeFormat('pl-PL', { month: 'long', timeZone: 'UTC' }).format(Date.UTC(2024, m, 5));
-  const photos = (kinds.get('p') || 0) + (kinds.get('m') || 0);
+  const photos = (kinds.get('p') || 0) + (kinds.get('m') || 0) + (kinds.get('g') || 0);
   const sorted = places.filter(([c]) => c !== '-').map(([c, x]) => [c, `${cityPl(c, where.get(c))} (${n(x)})`]).sort((a, b) => a[1].localeCompare(b[1], 'pl')), none = places.find(([c]) => c === '-');
   return row([
-    kinds.size > 1 || f.kind ? select('Rodzaj', f.kind, [['p', `Zdjęcia (${n(photos)})`], ['v', `Filmy (${n(kinds.get('v') || 0)})`], ['m', `Live Photos (${n(kinds.get('m') || 0)})`]].filter(([k]) => k === f.kind || (k === 'p' ? photos : kinds.get(k))), set('kind')) : null,
+    kinds.size > 1 || f.kind ? select('Rodzaj', f.kind, [['p', `Zdjęcia (${n(photos)})`], ['v', `Filmy (${n(kinds.get('v') || 0)})`], ['m', `Live Photos (${n(kinds.get('m') || 0)})`], ['g', `GIF-y (${n(kinds.get('g') || 0)})`]].filter(([k]) => k === f.kind || (k === 'p' ? photos : kinds.get(k))), set('kind')) : null,
     years.length > 1 || f.year ? select('Rok', f.year, years.map(([y, x]) => [y, `${y} (${n(x)})`]), set('year')) : null,
     months.length > 1 || f.month ? select('Miesiąc', f.month, months.map(([m, x]) => [m + 1, `${monthPl(m)} (${n(x)})`]), set('month')) : null,
     places.length > 1 || f.place ? select('Miejsce', f.place, [...sorted, ...(none ? [['-', `Bez miejsca (${n(none[1])})`]] : [])], set('place')) : null,

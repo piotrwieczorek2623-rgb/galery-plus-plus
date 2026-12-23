@@ -305,7 +305,7 @@ async function settings() {
 }
 
 /* ---------- synchronizacja ---------- */
-const sameList = (a, b) => a.length === b.length && a.every((x, i) => { const y = b[i]; return x.id === y.id && x.t === y.t && x.f === y.f && x.c === y.c && x.m === y.m; });
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => { const y = b[i]; return x.id === y.id && x.t === y.t && x.f === y.f && x.c === y.c && x.m === y.m && x.g === y.g; });
 let part = [], retry;
 async function sync() {
   clearTimeout(retry);

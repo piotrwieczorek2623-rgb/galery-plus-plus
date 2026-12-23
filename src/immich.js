@@ -76,7 +76,7 @@ class Immich {
     }
     if (r.status === 401) throw new ImmichError('auth', 'Klucz dostępu wygasł albo został usunięty.');
     if (r.status === 403) throw new ImmichError('auth', 'Klucz dostępu nie ma potrzebnych uprawnień.');
-    if (!r.ok) throw new ImmichError('server', `Serwer odpowiedział błędem ${r.status}.`);
+    if (!r.ok) throw Object.assign(new ImmichError('server', `Serwer odpowiedział błędem ${r.status}.`), { status: r.status });
     return r;
   }
   async json(path, opts) { return (await this.request(path, opts)).json(); }
@@ -101,7 +101,7 @@ class Immich {
 function parseDuration(d) {
   if (d == null) return 0;
   if (typeof d === 'number') return d / 1000;
-  const p = String(d).split(':').map(Number);
+  const p = String(d).split(':').map(parseFloat); // bywa też „0.80 s”
   return p.some(Number.isNaN) ? 0 : p.reduce((s, x) => s * 60 + x, 0);
 }
 
@@ -113,6 +113,7 @@ function unpackBucket(b) {
     const o = { id, t: Date.parse(iso) + (b.localOffsetHours?.[i] || 0) * 3600e3, r: b.ratio?.[i] || 1 };
     if (!b.isImage[i]) { o.v = 1; o.d = parseDuration(b.duration?.[i]); }
     if (b.livePhotoVideoId?.[i]) o.m = b.livePhotoVideoId[i]; // Live Photo: id krótkiego filmu
+    else if (b.isImage[i] && parseDuration(b.duration?.[i]) > 0) o.g = 1; // GIF albo inna animacja
     if (b.isFavorite[i]) o.f = 1;
     if (b.city?.[i]) o.c = b.city[i];
     if (b.country?.[i]) o.k = b.country[i];

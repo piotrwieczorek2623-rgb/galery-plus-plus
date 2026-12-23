@@ -1,4 +1,4 @@
-import { h, thumb, fmtDur } from './dom.js';
+import { h, thumb, anim, fmtDur } from './dom.js';
 import { monthName, fmt } from './lib.js';
 import { thumbHashToAverageRGBA } from './vendor/thumbhash.js';
 
@@ -94,13 +94,22 @@ export class Grid {
   }
   make(i) {
     const a = this.items[i];
-    const img = h('img', { alt: '', draggable: false, decoding: 'async', onload: () => img.classList.add('in') });
-    const c = h('button', { class: 'cell' + (this.selected.has(a.id) ? ' sel' : ''), role: 'listitem', 'aria-label': `${a.v ? 'Film' : a.m ? 'Live Photo' : 'Zdjęcie'}, ${fmt(a.t, { day: 'numeric', month: 'long', year: 'numeric' })}`, style: { background: average(a) } },
-      img, a.v ? h('span', { class: 'dur' }, fmtDur(a.d)) : null, a.m ? h('span', { class: 'live', title: 'Live Photo' }) : null, a.f ? h('span', { class: 'fav' }, '♥') : null, h('span', { class: 'tick', title: 'Zaznacz' }, '✓'));
+    const img = h('img', { alt: '', draggable: false, decoding: 'async', onload: () => img.classList.add('in'), onerror: () => { if (img.getAttribute('src')) c.classList.add('bad'); } });
+    const c = h('button', { class: 'cell' + (this.selected.has(a.id) ? ' sel' : ''), role: 'listitem', 'aria-label': `${a.v ? 'Film' : a.m ? 'Live Photo' : a.g ? 'GIF' : 'Zdjęcie'}, ${fmt(a.t, { day: 'numeric', month: 'long', year: 'numeric' })}`, style: { background: average(a) } },
+      img, a.v ? h('span', { class: 'dur' }, fmtDur(a.d)) : null, a.m ? h('span', { class: 'live', title: 'Live Photo' }) : null, a.g ? h('span', { class: 'gif' }, 'GIF') : null, a.f ? h('span', { class: 'fav' }, '♥') : null, h('span', { class: 'tick', title: 'Zaznacz' }, '✓'));
     c.i = i; this.place(c, i);
     img.src = thumb(a.id);
+    if (a.g) this.animate(c, a);
     this.cells.set(i, c); this.body.append(c);
     return c;
+  }
+  animate(c, a) { // rusza się pod kursorem, żeby siatka pełna GIF-ów nie obciążała sieci
+    let t, run = null;
+    c.addEventListener('pointerenter', () => { t = setTimeout(() => {
+      run = h('img', { class: 'run', alt: '', draggable: false, onload: () => run?.classList.add('in'), onerror: () => { a.g = 0; c.querySelector('.gif')?.remove(); run?.remove(); run = null; } });
+      run.src = anim(a.id); c.firstChild.after(run);
+    }, 120); });
+    c.addEventListener('pointerleave', () => { clearTimeout(t); run?.remove(); run = null; });
   }
   click(e) {
     const c = e.target.closest('.cell');

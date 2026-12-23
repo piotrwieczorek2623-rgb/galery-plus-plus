@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn } = require('./ffmpeg');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 
@@ -15,7 +15,8 @@ const LIVE = 3; // tyle trwa ruch z Live Photo
 
 // ffmpeg czyta filmy przez lokalny pośrednik, więc klucz nie trafia do listy procesów,
 // a z długiego nagrania pobierany jest tylko potrzebny fragment.
-async function videoProxy(client) {
+// getClient: klient może się zmienić po ponownym zalogowaniu.
+async function videoProxy(getClient) {
   const token = crypto.randomBytes(16).toString('hex');
   const server = http.createServer(async (req, res) => {
     const m = req.url.match(/^\/([0-9a-f]{32})\/([0-9a-f-]{36})$/i);
@@ -23,7 +24,7 @@ async function videoProxy(client) {
     const ac = new AbortController();
     res.on('close', () => ac.abort());
     try {
-      const r = await client.request(`/assets/${m[2]}/video/playback`, {
+      const r = await getClient().request(`/assets/${m[2]}/video/playback`, {
         headers: req.headers.range ? { Range: req.headers.range } : {}, timeout: 0, signal: ac.signal,
       });
       const h = {};
@@ -56,10 +57,10 @@ function frameFilter(ratio, W, H) {
     `[b]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1`;
 }
 
-async function makeMovie({ client, ffmpeg, items, format, title, music, out, signal, onProgress }) {
+async function makeMovie({ client, ffmpeg, still, anim, items, format, title, music, out, signal, onProgress }) {
   const [W, H] = SIZES[format] || SIZES['16:9'];
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'galeria-film-'));
-  const proxy = await videoProxy(client);
+  const proxy = await videoProxy(() => client);
   const enc = ['-r', String(FPS), '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'veryfast'];
   try {
     const segs = [];
@@ -69,22 +70,37 @@ async function makeMovie({ client, ffmpeg, items, format, title, music, out, sig
       const it = items[i], seg = path.join(tmp, `s${i}.mp4`);
       let len = it.v ? Math.min(5, Math.max(FADE * 2 + 0.4, it.d || 4)) : 3.6;
       // tpad: krótszy klip niż zapowiadany nie skraca segmentu
-      const clip = (id, start, sec) => run(ffmpeg, ['-ss', start.toFixed(2), '-i', proxy.url(id), '-t', String(sec), '-an', '-filter_complex',
+      const cut = (id, start, sec) => run(ffmpeg, ['-ss', start.toFixed(2), '-i', proxy.url(id), '-t', String(sec), '-an', '-filter_complex',
         `[0:v:0]${frameFilter(it.r, W, H)},fps=${FPS},tpad=stop_mode=clone:stop_duration=${sec}[v]`, '-map', '[v]', '-crf', '17', ...enc, seg], signal);
+      const clip = async (id, start, sec) => {
+        const empty = async () => (await fsp.stat(seg)).size < 1500; // plik bez ani jednej klatki
+        await cut(id, start, sec);
+        if (start > 0 && await empty()) await cut(id, 0, sec); // np. TS z rzadkimi klatkami kluczowymi
+        if (await empty()) throw new Error('film bez czytelnego obrazu');
+      };
+      const gif = async (id, sec) => {
+        const buf = await anim(id), png = buf[0] === 0x89, src = path.join(tmp, `g${i}`);
+        if (!png && buf.toString('latin1', 0, 3) !== 'GIF') throw new Error('nieobsługiwana animacja');
+        await fsp.writeFile(src, buf);
+        await run(ffmpeg, ['-f', png ? 'apng' : 'gif', '-ignore_loop', '0', '-i', src, '-t', String(sec), '-an', '-filter_complex', `[0:v:0]fps=${FPS},${frameFilter(it.r, W, H)}[v]`, '-map', '[v]', '-crf', '17', ...enc, seg], signal);
+        await fsp.rm(src);
+      };
       try {
         // Gdy ruchu z Live Photo nie da się odczytać, zostaje samo zdjęcie.
         const moving = !it.v && it.m && await clip(it.m, 0, LIVE).then(() => true, (e) => { signal?.throwIfAborted(); console.error('Bez ruchu', it.id, e.message); return false; });
-        if (moving) len = LIVE;
+        // GIF i animowany PNG grają w pętli; pozostałe animacje zostają nieruchome.
+        const loop = !it.v && !moving && it.g && await gif(it.id, len).then(() => true, (e) => { signal?.throwIfAborted(); console.error('Bez animacji', it.id, e.message); return false; });
+        if (loop) { /* gotowe */ }
+        else if (moving) len = LIVE;
         else if (it.v) await clip(it.id, Math.max(0, Math.min((it.d || 0) * 0.25, (it.d || 0) - len)), len);
         else {
-          const r = await client.request(`/assets/${it.id}/thumbnail?size=preview`, { signal });
-          const src = path.join(tmp, `p${i}`), still = path.join(tmp, `c${i}.png`);
-          await fsp.writeFile(src, Buffer.from(await r.arrayBuffer()));
-          await run(ffmpeg, ['-i', src, '-filter_complex', `[0:v]${frameFilter(it.r, W * 2, H * 2)}[v]`, '-map', '[v]', '-frames:v', '1', '-update', '1', still], signal);
+          const src = path.join(tmp, `p${i}`), big = path.join(tmp, `c${i}.png`);
+          await fsp.writeFile(src, await still(it.id));
+          await run(ffmpeg, ['-i', src, '-filter_complex', `[0:v]${frameFilter(it.r, W * 2, H * 2)}[v]`, '-map', '[v]', '-frames:v', '1', '-update', '1', big], signal);
           const n = Math.round(len * FPS), z = i % 2 ? `1.10-0.10*on/${n}` : `1+0.10*on/${n}`;
-          await run(ffmpeg, ['-i', still, '-vf', `zoompan=z='${z}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)*0.4':d=${n}:s=${W}x${H}:fps=${FPS}`,
+          await run(ffmpeg, ['-i', big, '-vf', `zoompan=z='${z}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)*0.4':d=${n}:s=${W}x${H}:fps=${FPS}`,
             '-crf', '17', ...enc, seg], signal);
-          await Promise.all([fsp.rm(src), fsp.rm(still)]);
+          await Promise.all([fsp.rm(src), fsp.rm(big)]);
         }
         segs.push({ file: seg, len });
       } catch (e) {
@@ -129,4 +145,4 @@ async function makeMovie({ client, ffmpeg, items, format, title, music, out, sig
     await fsp.rm(tmp, { recursive: true, force: true });
   }
 }
-module.exports = { makeMovie, SIZES };
+module.exports = { makeMovie, videoProxy, SIZES };

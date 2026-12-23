@@ -1,4 +1,4 @@
-import { h, api, thumb, preview, motion, face, fail } from './dom.js';
+import { h, api, thumb, preview, motion, anim, played, face, fail, fmtDur } from './dom.js';
 import { fmt, cap, countryPl, cityPl, nameOf } from './lib.js';
 
 const media = (a) => `/m/video/${a.id}`;
@@ -38,16 +38,22 @@ export function openViewer(items, start, { person, download, place, close }) {
 
   function show() {
     const a = items[i], me = ++seq;
-    zoom = 1; dropClip();
+    zoom = 1; dropClip(); dropVideo();
     live.hidden = !a.m; live.disabled = false; live.lastChild.textContent = 'Live';
     root.classList.toggle('no-video', !a.v);
     if (a.v) {
-      stage.replaceChildren(h('video', { src: media(a), poster: preview(a.id), controls: true, autoplay: true, onerror: () => { if (me === seq) info.append(h('span', {}, 'Nie udało się wczytać filmu.')); } }));
+      showVideo(a, me);
     } else {
       const img = h('img', { src: thumb(a.id), alt: '', draggable: false });
       stage.replaceChildren(img);
       const big = new Image();
-      big.onload = () => { if (me === seq) img.src = big.src; };
+      let moving = false;
+      const animate = () => { const g = new Image(); g.onload = () => { if (me === seq) { moving = true; img.src = g.src; } }; g.src = anim(a.id); };
+      big.onload = () => { if (me === seq && !moving) img.src = big.src; };
+      big.onerror = () => { if (me === seq && !moving) api('info', a.id).catch(() => ({ name: '' })).then((x) => { if (me === seq && !moving) stage.append(h('p', { class: 'cant' }, `Nie da się pokazać tego pliku${x.name ? ' (' + x.name + ')' : ''}. Możesz pobrać oryginał.`)); }); };
+      if (a.g) animate();
+      // Starszy Immich nie mówi, że to animacja, więc sprawdzamy rodzaj pliku.
+      else if (!a.m) api('info', a.id).then((x) => { if (me === seq && /gif|webp/.test(x.mime)) animate(); }, () => {});
       big.src = preview(a.id);
       if (a.m) loading = setTimeout(loadClip, 300); // szybkie przewijanie nie ściąga każdego klipu
       for (const n of [i + 1, i - 1]) if (items[n] && !items[n].v) new Image().src = preview(items[n].id);
@@ -58,6 +64,42 @@ export function openViewer(items, start, { person, download, place, close }) {
     chips.replaceChildren();
     api('faces', 'inAsset', a.id).then((l) => { if (me === seq) chips.replaceChildren(...l.map((f) => person.chip(f)).filter(Boolean).map((p) => h('button', { onclick: () => { end(); person.open(p.id); } }, h('img', { src: face(p.face), alt: '' }), nameOf(p) || 'Bez imienia'))); }, () => {});
   }
+  function showVideo(a, me) {
+    let done = false;
+    const v = h('video', { src: media(a), poster: preview(a.id), controls: true, autoplay: true });
+    const swap = (at) => { if (me === seq && !done) { done = true; convert(a, me, at); } };
+    v.addEventListener('error', () => swap(0));
+    v.addEventListener('loadedmetadata', () => { if (!v.videoWidth) swap(0); }); // sam dźwięk: obraz w nieznanym formacie
+    const quiet = () => { // jest obraz, ale okno nie zna formatu dźwięku
+      if (v.currentTime < 1) return;
+      v.removeEventListener('timeupdate', quiet);
+      if (!v.webkitAudioDecodedByteCount) api('probe', a.id).then((p) => { if (p.silent) swap(v.currentTime); }, () => {});
+    };
+    v.addEventListener('timeupdate', quiet);
+    stage.replaceChildren(v);
+  }
+  // Odtwarzacz dla filmów zamienianych w locie: strumień nie zna długości, więc pasek czasu robimy sami.
+  async function convert(a, me, at) {
+    const note = h('p', { class: 'cant' }, 'Przygotowuję film…');
+    stage.replaceChildren(h('img', { src: preview(a.id), alt: '' }), note);
+    let p;
+    try { p = await api('probe', a.id); } catch (e) { if (me === seq) note.textContent = e.code === 'offline' ? e.message : 'Nie udało się odczytać tego filmu. Możesz pobrać oryginał.'; return; }
+    if (me !== seq) return;
+    const total = p.duration || a.d || 0;
+    let base = at, drag = false;
+    const time = h('span', {}), bar = h('input', { type: 'range', min: 0, max: Math.max(total, 0.1), step: 0.1, value: at, 'aria-label': 'Czas', oninput: () => { drag = true; tick(); }, onchange: () => { drag = false; seek(+bar.value); } });
+    const btn = h('button', { class: 'btn', onclick: () => toggle() }, 'Pauza'), mute = h('button', { class: 'btn', onclick: () => { v.muted = !v.muted; mute.textContent = v.muted ? 'Włącz dźwięk' : 'Wycisz'; } }, 'Wycisz');
+    const v = h('video', { poster: preview(a.id), autoplay: true, onclick: () => toggle(), ontimeupdate: () => tick(), onplay: () => { btn.textContent = 'Pauza'; }, onpause: () => { btn.textContent = 'Odtwarzaj'; }, onplaying: () => note.remove(),
+      onerror: () => { if (me === seq && v.getAttribute('src')) { note.textContent = 'Nie udało się odtworzyć tego filmu. Możesz pobrać oryginał.'; stage.append(note); } } });
+    const now = () => (drag ? +bar.value : Math.min(total || Infinity, base + v.currentTime));
+    const tick = () => { if (!drag) bar.value = now(); time.textContent = `${fmtDur(now())} / ${fmtDur(total)}`; };
+    const seek = (t) => { base = Math.min(t, Math.max(0, total - 0.3)); v.src = played(a.id, base); v.play().catch(() => {}); tick(); };
+    const toggle = () => { if (v.ended) seek(0); else if (v.paused) v.play().catch(() => {}); else v.pause(); };
+    stage.replaceChildren(v, note, h('div', { class: 'vbar' }, btn, bar, time, p.audio ? mute : null));
+    seek(at);
+  }
+  // Zdjęcie źródła zamyka strumień, a z nim proces, który zamienia film.
+  const dropVideo = () => stage.querySelectorAll('video').forEach((v) => { v.pause(); v.removeAttribute('src'); v.load(); });
   const go = (d) => { if (items[i + d]) { i += d; show(); } };
   function setZoom(z, x = innerWidth / 2, y = innerHeight / 2) {
     const img = stage.querySelector('img');
@@ -75,7 +117,7 @@ export function openViewer(items, start, { person, download, place, close }) {
     if (e.key === 'Escape') end(); else if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else return;
     e.preventDefault(); e.stopPropagation();
   }
-  function end() { document.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', release); dropClip(); stopIdle(); root.remove(); close?.(i); if (document.activeElement === document.body) back?.focus?.({ preventScroll: true }); }
+  function end() { document.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', release); dropClip(); dropVideo(); seq++; stopIdle(); root.remove(); close?.(i); if (document.activeElement === document.body) back?.focus?.({ preventScroll: true }); }
   document.addEventListener('keydown', onKey, true);
   document.body.append(root); root.focus(); show();
 }
@@ -97,14 +139,16 @@ export function openPlayer(mem, { music, actions }) {
 
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const ready = async (a) => (a.m && !calm && await load(a, true)) || load(a, false);
-  const load = (a, live) => new Promise((ok) => {
+  const load = async (a, live) => (await attempt(a, live)) || (a.v || a.g ? attempt(a, live, true) : null);
+  const attempt = (a, live, second) => new Promise((ok) => {
     const moving = a.v || live;
-    const el = live ? h('video', { src: motion(a.m), poster: preview(a.id), muted: true, preload: 'auto' }) : a.v ? h('video', { src: media(a), poster: preview(a.id), muted: true, preload: 'auto' }) : h('img', { src: preview(a.id), alt: '' });
+    const el = live ? h('video', { src: motion(a.m), poster: preview(a.id), muted: true, preload: 'auto' }) : a.v ? h('video', { src: second ? played(a.id, a.d > 12 ? a.d * 0.25 : 0) : media(a), poster: preview(a.id), muted: true, preload: 'auto' }) : h('img', { src: a.g && !second && !calm ? anim(a.id) : preview(a.id), alt: '' });
+    if (second) el.from = true; // strumień zaczyna się już we właściwym miejscu
     // Pion na poziomym ekranie pokazujemy w całości na rozmytym tle, zamiast ucinać ludziom głowy.
     const fit = (a.r < 1) !== (innerWidth < innerHeight) && Math.abs(Math.log(a.r / (innerWidth / innerHeight))) > 0.5;
     const box = fit ? h('div', { class: 'fit' }, h('img', { class: 'blur', src: thumb(a.id), alt: '' }), el) : el;
     const t = setTimeout(() => ok(box), 6000), done = (e) => { clearTimeout(t); ok(e); };
-    el.addEventListener(moving ? 'canplay' : 'load', () => done(box), { once: true });
+    el.addEventListener(moving ? 'canplay' : 'load', () => done(a.v && !second && !el.videoWidth ? null : box), { once: true });
     el.addEventListener('error', () => done(null), { once: true });
   });
   const video = (e) => (e?.tagName === 'VIDEO' ? e : e?.querySelector('video'));
@@ -126,8 +170,8 @@ export function openPlayer(mem, { music, actions }) {
     const z = n % 2 ? [1.1, 1] : [1, 1.1], still = calm || clip;
     anims = [el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 800, fill: 'both' })];
     if (!still) anims.push(el.animate([{ transform: `scale(${z[0]})` }, { transform: `scale(${z[1]})` }], { duration: len + 900, fill: 'both' }));
-    setTimeout(() => old.forEach((o) => { video(o)?.pause(); o.remove(); }), 850);
-    if (clip) { if (a.v && a.d > 12) clip.currentTime = a.d * 0.25; clip.play().catch(() => {}); }
+    setTimeout(() => old.forEach((o) => { const x = video(o); if (x) { x.pause(); x.removeAttribute('src'); x.load(); } o.remove(); }), 850);
+    if (clip) { if (a.v && a.d > 12 && !clip.from) clip.currentTime = a.d * 0.25; clip.play().catch(() => {}); }
     caption.style.opacity = n === 0 ? 1 : 0;
     began = performance.now(); left = len;
     if (paused) { anims.forEach((x) => x.pause()); video(el)?.pause(); } else timer = setTimeout(() => go(i + 1), len);
@@ -151,7 +195,7 @@ export function openPlayer(mem, { music, actions }) {
   }
   function end() {
     if (!alive) return;
-    alive = false; clearTimeout(timer); cancelAnimationFrame(raf); stopIdle(); audio?.pause();
+    alive = false; stage.querySelectorAll('video').forEach((v) => { v.pause(); v.removeAttribute('src'); v.load(); }); clearTimeout(timer); cancelAnimationFrame(raf); stopIdle(); audio?.pause();
     document.removeEventListener('keydown', onKey, true); root.remove(); back?.focus?.({ preventScroll: true });
   }
   document.addEventListener('keydown', onKey, true);
