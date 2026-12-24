@@ -52,3 +52,10 @@ test('osoby i miejsca nadal działają, dokładne trafienie wygrywa z początkie
   const o = { people: [{ id: 'Ola', words: ['ola'] }, { id: 'Marek', words: ['marek'] }], places: [{ key: 'Kotor', words: ['kotor', 'czarnogora'] }, { key: 'Kraków', words: ['krakow', 'polska'] }] };
   assert.deepEqual(see('kot', o), ['kot']); assert.deepEqual(see('koto', o), ['Kotor']); assert.deepEqual(see('ola krakowie', o), ['Ola', 'Kraków']); assert.deepEqual(see('mar', o), ['Marek+m2']);
 });
+test('filtr formatu pliku', async () => {
+  const { apply, format, used } = await import('../ui/filters.js');
+  assert.deepEqual(['jpeg', 'jpg', 'heif', 'mov', 'm2ts', 'cr2', ''].map(format), ['JPG', 'JPG', 'HEIC', 'MOV', 'MTS', 'CR2', 'Nieznany']);
+  const l = [{ id: 'a', t: 0 }, { id: 'b', t: 0, v: 1 }, { id: 'c', t: 0 }], sets = new Map([['ext', new Map([['a', 'JPG'], ['b', 'MOV']])]]);
+  assert.deepEqual(apply(l, { ext: 'JPG' }, sets).map((a) => a.id), ['a']);
+  assert.equal(used({ ext: 'JPG', year: '', kind: 'p' }), 2);
+});

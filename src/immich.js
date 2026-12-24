@@ -116,7 +116,7 @@ class Immich {
     for (let page = 1; page <= 500; page++) {
       const r = (await this.json('/search/metadata', { method: 'POST', body: { page, size: 1000 }, timeout: 60000 })).assets;
       for (const a of r.items) out.set(a.id, a.originalPath || a.originalFileName || '');
-      if (!onPage(out.size) || !r.nextPage || !r.items.length) break;
+      if (!onPage(out.size, r.items) || !r.nextPage || !r.items.length) break;
     }
     return out;
   }

@@ -51,9 +51,9 @@ const winBox = () => h('div', { class: 'win' }, h('button', { class: 'btn', titl
 const fullscreen = (on) => document.body.classList.toggle('fs', on);
 const NAV = [['library', 'Biblioteka'], ['memories', 'Wspomnienia'], ['people', 'Osoby'], ['places', 'Miejsca'], ['folders', 'Foldery'], ['favorites', 'Ulubione'], ['videos', 'Filmy'], ['live', 'Live Photos']];
 function shell() {
-  ui = { back: h('button', { class: 'btn back', hidden: true, onclick: () => goBack() }), nav: h('nav'), foot: h('div', { class: 'foot' }), title: h('h1'), sub: h('span', { class: 'dim' }), tools: h('div', { class: 'row' }), banner: h('div', { class: 'banner', hidden: true }), filters: h('div', { class: 'filters', hidden: true }), view: h('div', { class: 'view' }) };
+  ui = { back: h('button', { class: 'btn back', hidden: true, onclick: () => goBack() }), nav: h('nav'), foot: h('div', { class: 'foot' }), title: h('h1'), sub: h('span', { class: 'dim' }), tools: h('div', { class: 'row' }), banner: h('div', { class: 'banner', hidden: true }), filters: h('div', { class: 'filters', id: 'filtry', hidden: true }), fbtn: h('button', { class: 'btn filter fbtn', hidden: true, 'aria-controls': 'filtry', onclick: () => { S.filtersOpen = !S.filtersOpen; drawFilters(); if (S.filtersOpen) loadFormats(); } }), view: h('div', { class: 'view' }) };
   ui.search = h('input', { class: 'field', type: 'search', placeholder: 'Kot, plaża, 2 lipca, Kraków…', 'aria-label': 'Szukaj', oninput: () => { clearTimeout(ui.st); ui.st = setTimeout(() => { const q = ui.search.value.trim(); if (q) open('search', q); else if (S.view[0] === 'search') open('library'); }, 250); } });
-  ui.main = h('main', { class: 'main' }, h('header', { class: 'top' }, ui.back, h('div', { class: 'grow' }, ui.title, ui.sub), ui.tools, ui.search, winBox()), ui.banner, ui.filters, ui.view);
+  ui.main = h('main', { class: 'main' }, h('header', { class: 'top' }, ui.back, h('div', { class: 'grow' }, ui.title, ui.sub), ui.tools, ui.fbtn, ui.search, winBox()), ui.banner, ui.filters, ui.view);
   root.replaceChildren(h('div', { class: 'shell' }, h('aside', { class: 'side' }, h('div', { class: 'brand' }, 'Galeria++'), ui.nav, ui.foot), ui.main));
 }
 const PARENT = { person: ['people', 'Osoby'], place: ['places', 'Miejsca'], folder: ['folders', 'Foldery'], scan: ['places', 'Miejsca'], items: ['memories', 'Wspomnienia'] };
@@ -88,8 +88,25 @@ function chrome() {
 function dropGrid() { grid?.destroy(); grid = null; }
 let viewSeq = 0;
 function open(...view) { S.view = view; render(); }
-// Pasek filtrów pod nagłówkiem; każda zakładka pamięta swoje do zamknięcia apki.
-function setFilters(kids = []) { ui.filters.replaceChildren(...kids); ui.filters.hidden = !kids.length; }
+// Filtry rozwijają się pod nagłówkiem po kliknięciu „Filtry”; każda zakładka pamięta swoje do zamknięcia apki.
+let makeFilters = () => [];
+function drawFilters() {
+  const kids = makeFilters(), n = F.used(filtersNow()), open = !!S.filtersOpen;
+  ui.filters.replaceChildren(...kids); ui.filters.hidden = !kids.length || !open;
+  ui.fbtn.hidden = !kids.length; ui.fbtn.classList.toggle('on', n > 0); ui.fbtn.setAttribute('aria-expanded', String(open));
+  ui.fbtn.textContent = `Filtry${n ? ` (${n})` : ''} ${open ? '▴' : '▾'}`;
+}
+// Formaty plików wczytujemy dopiero, gdy ktoś otworzy filtry; za pierwszym razem przy dużej bibliotece to chwilę trwa.
+let loadingFormats = false;
+async function loadFormats() {
+  if (loadingFormats || S.syncing && !S.sets.has('ext')) return; // po wczytaniu biblioteki sync() zapyta sam
+  if (S.sets.has('ext') && S.assets.every((a) => S.sets.get('ext').has(a.id))) return;
+  loadingFormats = true; S.extError = false;
+  try { S.sets.set('ext', new Map(Object.entries(await api('formats')).map(([id, x]) => [id, F.format(x)]))); } catch (e) { console.error(e); S.extError = true; }
+  loadingFormats = false;
+  if (!ui) return;
+  if (filtersNow().ext) refresh(); else if (document.activeElement?.tagName !== 'SELECT') drawFilters();
+}
 const viewKey = () => (S.view[0] === 'search' ? 'search' : S.view.map((x) => (typeof x === 'object' ? x.id : x)).join(':'));
 const filtersNow = () => S.filters[viewKey()] || {};
 async function changeFilters(f) {
@@ -102,12 +119,12 @@ async function loadSet(k) {
   const [kind, id] = k.split(':');
   S.sets.set(k, new Set(kind === 'p' ? await api('faces', 'assets', +id) : (await api('seen', [+id]))[0].sure));
 }
-function setView(el, title, sub = '', tools = [], filters = []) { setFilters(filters); ui.title.textContent = title; ui.sub.textContent = sub; ui.tools.replaceChildren(...tools.filter(Boolean)); ui.view.replaceWith(el); ui.view = el; }
+function setView(el, title, sub = '', tools = [], filters = []) { makeFilters = typeof filters === 'function' ? filters : () => filters; drawFilters(); ui.title.textContent = title; ui.sub.textContent = sub; ui.tools.replaceChildren(...tools.filter(Boolean)); ui.view.replaceWith(el); ui.view = el; }
 
 function showGrid(items, title, { sub = '', before, extra = [], empty, memory, tools = [] } = {}) {
   dropGrid();
   const all = items, f = filtersNow(), on = F.active(f);
-  const filters = all.length ? F.gridFilters(all, f, { people: S.main.filter((p) => L.nameOf(p) && !(S.view[0] === 'person' && p.id === S.view[1])), things: S.things, change: changeFilters }) : [];
+  const filters = () => (!all.length ? [] : F.gridFilters(all, f, { people: S.main.filter((p) => L.nameOf(p) && !(S.view[0] === 'person' && p.id === S.view[1])), things: S.things, exts: S.sets.get('ext') || (S.extError ? 'Format: brak połączenia' : 'Format: sprawdzam…'), change: changeFilters }));
   if (on) {
     items = F.apply(all, f, S.sets);
     sub = [sub, `po filtrach: ${items.length.toLocaleString('pl-PL')}`].filter(Boolean).join(' · ');
@@ -459,6 +476,7 @@ async function sync() {
     S.syncing = null; S.offline = false;
     const changed = !sameList(withPlaces(all), S.assets) || fresh;
     if (changed) { setAssets(all); refresh(); } else chrome();
+    if (S.filtersOpen || S.sets.has('ext')) loadFormats();
   } catch (e) {
     S.syncing = null;
     if (e.code === 'auth') { S.state = { ...S.state, connected: false }; return login('Immich nie przyjmuje już zapisanego klucza. Zaloguj się ponownie.'); }

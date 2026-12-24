@@ -94,7 +94,7 @@ export class Grid {
   }
   make(i) {
     const a = this.items[i];
-    const img = h('img', { alt: '', draggable: false, decoding: 'async', onload: () => img.classList.add('in'), onerror: () => { if (img.getAttribute('src')) c.classList.add('bad'); } });
+    const img = h('img', { alt: '', draggable: false, decoding: 'async', onload: () => img.classList.add('in'), onerror: () => { const src = img.getAttribute('src'); if (src) fetch(src).then((r) => { if (r.status !== 504) c.classList.add('bad'); }, () => {}); } /* 504: brak połączenia, a nie zły plik */ });
     const c = h('button', { class: 'cell' + (this.selected.has(a.id) ? ' sel' : ''), role: 'listitem', 'aria-label': `${a.v ? 'Film' : a.m ? 'Live Photo' : a.g ? 'GIF' : 'Zdjęcie'}, ${fmt(a.t, { day: 'numeric', month: 'long', year: 'numeric' })}`, style: { background: average(a) } },
       img, a.v ? h('span', { class: 'dur' }, fmtDur(a.d)) : null, a.m ? h('span', { class: 'live', title: 'Live Photo' }) : null, a.g ? h('span', { class: 'gif' }, 'GIF') : null, a.f ? h('span', { class: 'fav' }, '♥') : null, h('span', { class: 'tick', title: 'Zaznacz' }, '✓'));
     c.i = i; this.place(c, i);

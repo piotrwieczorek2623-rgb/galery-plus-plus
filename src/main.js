@@ -190,6 +190,20 @@ function settle() {
   }, 20000);
 }
 
+// Rozszerzenia plików. Oś czasu ich nie podaje, więc pytamy osobno, a potem już tylko o nowe zdjęcia.
+let formatting = null;
+async function fileFormats() {
+  const c = need(), known = store.read('formats', {}), left = new Set(store.read('library', []).map((a) => a.id).filter((id) => !(id in known)));
+  if (!left.size) return known;
+  await c.paths((_n, items) => {
+    for (const a of items) if (left.delete(a.id)) known[a.id] = path.extname(a.originalFileName || a.originalPath || '').slice(1).toLowerCase();
+    return left.size > 0;
+  });
+  for (const id of left) known[id] = ''; // Immich ich nie wymienił, nie pytaj w kółko
+  if (c === client) await store.write('formats', known);
+  return known;
+}
+
 /* ---------- twarze: osobny proces ---------- */
 const faces = {
   seq: 0, waiting: new Map(), proc: null,
@@ -235,6 +249,7 @@ async function forget() { // wszystko, co pochodzi z poprzedniego serwera
   await store.remove('library');
   await store.remove('places');
   await store.remove('folders');
+  await store.remove('formats');
   await faces.call('reset');
   await fsp.rm(thumbs.dir, { recursive: true, force: true });
 }
@@ -261,6 +276,7 @@ const handlers = {
   },
   cached: () => store.read('library', null),
   sync: () => (syncing ??= syncLibrary().finally(() => { syncing = null; })),
+  formats: () => (formatting ??= fileFormats().finally(() => { formatting = null; })),
   trashInfo: () => need().trashInfo(),
   async trash(ids) {
     const r = await need().trash(ids.map(checkId)), gone = new Set(r.done), at = Date.now();

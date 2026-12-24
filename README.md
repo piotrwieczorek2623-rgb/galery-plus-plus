@@ -4,10 +4,10 @@ Desktopowa galeria dla Linux Mint. Łączy się z Immichem i pokazuje wszystkie 
 
 ## Instalacja
 
-Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.7.1_amd64.deb` albo w folderze, w którym leży:
+Kliknij dwukrotnie pobrany plik `galeria-plus-plus_0.8.0_amd64.deb` albo w folderze, w którym leży:
 
 ```
-sudo apt install ./galeria-plus-plus_0.7.1_amd64.deb
+sudo apt install ./galeria-plus-plus_0.8.0_amd64.deb
 ```
 
 Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (samo IP wystarczy, port 2283 dopisze się sam), e-mail i hasło. Dysku SMB nie trzeba podpinać, ale VPN musi działać.
@@ -22,7 +22,7 @@ Potem „Galeria++” w menu. Przy pierwszym uruchomieniu podaj adres Immicha (s
 - Album dostaje osoba, która jest na co najmniej 20 zdjęciach z trzech różnych miesięcy. Próg zmienisz na dole strony „Osoby”. Krzyżyk na osobie albo „Usuń z Osób” zdejmuje ją z listy, a zdjęcia zostają. Na dole strony można ją przywrócić.
 - Wyszukiwarka rozumie daty („2 lipca”, „lipiec 2025”, „2-5 lipca”, „w zeszłym tygodniu”, „lato 2025”, „wigilia”), osoby, miejsca i to, co widać („kot”, „samochód”, „zachód słońca”). Można to łączyć: „Ola plaża lipiec”.
 - To, co widać, sprawdza na tym komputerze, na miniaturach, raz dla każdego zdjęcia. Zna około 480 haseł z odmianą. Myli się czasem, a drobnych rzeczy w tle zwykle nie zauważa. „Mniej pewne” dołącza słabsze trafienia. Z filmu widzi tylko okładkę.
-- Każda zakładka ma swoje filtry, między innymi rodzaj, rok, miejsce, osobę i to, co widać.
+- Przycisk „Filtry” rozwija filtry zakładki, między innymi rodzaj, format pliku (JPG, HEIC, MOV…), rok, miejsce, osobę i to, co widać. Liczba na przycisku mówi, ile jest włączonych.
 - „Ustaw miejsce” i „Skanuj miejsca” zapisują miejsca tylko w galerii na tym komputerze (w Immichu nic się nie zmienia). Skan patrzy na zdjęcia z tych samych dni, nazwy folderów i obraz, a zapisuje dopiero to, co zatwierdzisz. Po obrazie zna około 240 miast, głównie po znanych zabytkach.
 - Live Photos mają znacznik na miniaturce i własną zakładkę. Ruch z dźwiękiem włącza się po najechaniu na „Live” w podglądzie albo po przytrzymaniu zdjęcia, a filmy i wspomnienia używają go zamiast nieruchomego kadru. Immich musi mieć oba pliki: zdjęcie i film MOV.
 - GIF-y, animowane WebP i PNG mają znacznik „GIF”, ruszają się pod kursorem i w podglądzie. Znajdziesz je filtrem „Rodzaj” albo wpisując „gify”.

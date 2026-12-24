@@ -51,7 +51,7 @@ async function createMock({ media, now = Date.now(), old = false }) {
     if (p === '/api-keys' && req.method === 'POST') { if (req.headers.authorization !== 'Bearer tok') return json(401, {}); keys.set('nowy', JSON.parse(body).permissions); return json(201, { secret: 'nowy', permissions: JSON.parse(body).permissions }); }
     if (p === '/auth/logout') return json(200, { successful: true });
     if (!keys.has(req.headers['x-api-key'])) return json(401, { message: 'Invalid API key' });
-    if (p === '/search/metadata' && req.method === 'POST') { const { page, size } = JSON.parse(body), l = assets.slice((page - 1) * size, page * size); return json(200, { assets: { items: l.map((a) => ({ id: a.id, originalPath: `/data/${a.dir || 'Camera'}/${path.basename(a.file || a.video)}` })), nextPage: page * size < assets.length ? String(page + 1) : null } }); }
+    if (p === '/search/metadata' && req.method === 'POST') { const { page, size } = JSON.parse(body), l = assets.slice((page - 1) * size, page * size); return json(200, { assets: { items: l.map((a) => ({ id: a.id, originalFileName: path.basename(a.file || a.video), originalPath: `/data/${a.dir || 'Camera'}/${path.basename(a.file || a.video)}` })), nextPage: page * size < assets.length ? String(page + 1) : null } }); }
     if (p === '/server/features') return json(200, { trash: state.trash });
     if (p === '/server/config') return json(200, { trashDays: 30 });
     const move = p === '/assets' && req.method === 'DELETE' ? [assets, bin] : p === '/trash/restore/assets' && req.method === 'POST' ? [bin, assets] : null;
